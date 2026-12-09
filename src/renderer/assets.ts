@@ -1,9 +1,17 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import type { FontRegistry } from './fonts.js'
 
+const HERE = dirname(fileURLToPath(import.meta.url))
 const requireFromHere = createRequire(import.meta.url)
+
+function resolveBundledScript(filename: string, pkgSpec: string): string {
+  const bundled = join(HERE, 'assets', filename)
+  if (existsSync(bundled)) return bundled
+  return requireFromHere.resolve(pkgSpec)
+}
 
 export interface StaticAsset {
   body: Buffer
@@ -92,7 +100,7 @@ export class AssetStore {
 
   private getMermaidJs(): StaticAsset {
     if (this.mermaidJs) return this.mermaidJs
-    const filePath = requireFromHere.resolve('mermaid/dist/mermaid.min.js')
+    const filePath = resolveBundledScript('mermaid.min.js', 'mermaid/dist/mermaid.min.js')
     this.mermaidJs = {
       body: readFileSync(filePath),
       contentType: 'application/javascript; charset=utf-8',
@@ -102,7 +110,7 @@ export class AssetStore {
 
   private getEchartsJs(): StaticAsset {
     if (this.echartsJs) return this.echartsJs
-    const filePath = requireFromHere.resolve('echarts/dist/echarts.min.js')
+    const filePath = resolveBundledScript('echarts.min.js', 'echarts/dist/echarts.min.js')
     this.echartsJs = {
       body: readFileSync(filePath),
       contentType: 'application/javascript; charset=utf-8',

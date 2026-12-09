@@ -20,9 +20,6 @@ importers:
       '@shikijs/markdown-it':
         specifier: ^1.22.0
         version: 1.29.2
-      echarts:
-        specifier: ^5.6.0
-        version: 5.6.0
       fastify:
         specifier: ^5.2.0
         version: 5.12.8
@@ -50,9 +47,6 @@ importers:
       markdown-it-task-lists:
         specifier: ^2.1.1
         version: 2.1.1
-      mermaid:
-        specifier: ^11.12.0
-        version: 11.17.2
       pino:
         specifier: ^9.6.0
         version: 9.14.0
@@ -90,12 +84,18 @@ importers:
       '@types/qrcode':
         specifier: ^1.5.6
         version: 1.5.6
+      echarts:
+        specifier: ^5.6.0
+        version: 5.6.0
       eslint:
         specifier: ^9.19.0
         version: 9.39.5(supports-color@7.2.0)
       globals:
         specifier: ^15.14.0
         version: 15.15.0
+      mermaid:
+        specifier: ^11.12.0
+        version: 11.17.2
       playwright:
         specifier: ^1.50.0
         version: 1.65.2

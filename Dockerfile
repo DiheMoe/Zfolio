@@ -15,31 +15,37 @@ RUN pnpm install --frozen-lockfile \
   && for d in /root/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64; do \
        [ -d "$d" ] || continue; \
        find "$d/locales" -name '*.pak' ! -name 'en-US.pak' -delete 2>/dev/null || true; \
-       rm -f "$d/LICENSE.headless_shell" "$d/libvk_swiftshader.so" "$d/libvulkan.so.1" "$d/vk_swiftshader_icd.json" "$d/headless_lib_strings.pak"; \
+       rm -rf "$d/hyphen-data" "$d/ABOUT" "$d/deb.deps" "$d/rpm.deps" \
+         "$d/LICENSE.headless_shell" "$d/libvk_swiftshader.so" "$d/libvulkan.so.1" \
+         "$d/vk_swiftshader_icd.json" "$d/headless_lib_strings.pak"; \
      done
 
 COPY . .
 RUN pnpm build \
   && pnpm prune --prod \
+  && rm -rf node_modules/.pnpm/playwright-core*/node_modules/playwright-core/lib/vite \
+  && find node_modules -path '*/katex/dist/fonts/*' -type f \( -name '*.ttf' -o -name '*.woff' \) -delete \
   && find node_modules -type d \( -name 'test' -o -name 'tests' -o -name '__tests__' -o -name 'examples' \) -prune -exec rm -rf {} + 2>/dev/null || true \
-  && find node_modules -type f \( -name '*.d.ts' -o -name '*.map' -o -name '*.md' -o -name 'CHANGELOG*' \) -delete 2>/dev/null || true \
-  && find node_modules -path '*/mermaid/dist/*' -type f ! -name 'mermaid.min.js' -delete \
-  && find node_modules -path '*/echarts/dist/*' -type f ! -name 'echarts.min.js' -delete
+  && find node_modules -type f \( -name '*.d.ts' -o -name '*.map' -o -name '*.md' -o -name 'CHANGELOG*' \) -delete 2>/dev/null || true
 
-FROM node:22-bookworm-slim AS production
+FROM debian:bookworm-slim AS production
 
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y -qq --no-install-recommends \
-      libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
-      libxcomposite1 libxdamage1 libxrandr2 libgbm1 libxshmfence1 \
-      libasound2 libpangocairo-1.0-0 libgtk-3-0 \
+      ca-certificates fontconfig libstdc++6 \
+      libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libdbus-1-3 \
+      libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 \
+      libasound2 libexpat1 libudev1 \
       fonts-noto-cjk fonts-noto-color-emoji \
   && apt-get clean \
-  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/* /tmp/* /usr/share/doc/* /usr/share/man/*
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/* /tmp/* \
+       /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/lintian/* \
+  && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + 2>/dev/null || true
 
 RUN groupadd -r zfolio && useradd -r -g zfolio -m zfolio
 
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 COPY --chown=zfolio:zfolio --from=builder /app/node_modules ./node_modules
 COPY --chown=zfolio:zfolio --from=builder /app/dist ./dist
 COPY --chown=zfolio:zfolio --from=builder /app/templates ./templates
