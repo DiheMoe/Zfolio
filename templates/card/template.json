@@ -1,6 +1,7 @@
 {
   "name": "card",
   "description": "柔和渐变画布搭配悬浮圆角卡片，适合知识总结、文章摘录与对外展示",
+  "general": true,
   "defaultPalette": "slate",
   "defaults": {
     "width": 820,

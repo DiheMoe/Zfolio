@@ -144,6 +144,7 @@ export const TemplateItemSchema = z.object({
   name: z.string(),
   description: z.string(),
   source: z.enum(['builtin', 'external']),
+  general: z.boolean(),
   defaultPalette: z.string(),
   defaults: z.object({
     width: z.number().int(),

@@ -10,6 +10,7 @@ const TemplateManifestSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{0,47}$/, '模板名称只允许小写字母、数字和连字符'),
   description: z.string().min(1).max(200),
+  general: z.boolean().default(false),
   defaultPalette: z.string().min(1),
   defaults: z.object({
     width: z.number().int().min(320).max(2000),

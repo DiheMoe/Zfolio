@@ -35,9 +35,46 @@ describe('template registry and composer', () => {
 
       const registry = new TemplateRegistry(BUILTIN_DIR, tempDir)
       expect(registry.get('brand-card').source).toBe('external')
+      expect(registry.get('brand-card').manifest.general).toBe(false)
       expect(registry.get('brief').source).toBe('external')
       expect(registry.get('brief').manifest.description).toBe('覆盖内置 brief')
       expect(registry.get('card').source).toBe('builtin')
+      expect(registry.get('card').manifest.general).toBe(true)
+      expect(registry.get('receipt').manifest.general).toBe(false)
+      expect(registry.get('digest').manifest.general).toBe(false)
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('marks built-in general templates and rejects non-boolean general values', () => {
+    const builtin = new TemplateRegistry(BUILTIN_DIR)
+    for (const name of ['brief', 'card', 'editorial', 'terminal', 'endfield', 'plain']) {
+      expect(builtin.get(name).manifest.general).toBe(true)
+    }
+    for (const name of ['receipt', 'digest']) {
+      expect(builtin.get(name).manifest.general).toBe(false)
+    }
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'zfolio-tpl-bad-'))
+    try {
+      const dir = join(tempDir, 'bad-general')
+      mkdirSync(dir)
+      writeFileSync(
+        join(dir, 'template.json'),
+        JSON.stringify({
+          name: 'bad-general',
+          description: '非法 general 字段',
+          general: 'yes',
+          defaultPalette: 'light',
+          defaults: { width: 700, padding: 24, fontSize: 15, lineHeight: 1.6, borderRadius: 12 },
+          slots: ['body'],
+        }),
+      )
+      writeFileSync(join(dir, 'layout.html'), '<section>{{body}}</section>')
+      writeFileSync(join(dir, 'style.css'), '')
+
+      expect(() => new TemplateRegistry(BUILTIN_DIR, tempDir)).toThrow(/general/)
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }

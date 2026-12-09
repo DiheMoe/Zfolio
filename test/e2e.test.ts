@@ -85,13 +85,23 @@ describe('HTTP API and Playwright rendering E2E', () => {
     highlighter.dispose()
   })
 
-  it('generates valid OpenAPI schema for all render endpoints', async () => {
+  it('generates valid OpenAPI schema for all render endpoints and exposes template general flag', async () => {
     const oasRes = await app.inject({ method: 'GET', url: '/openapi.json' })
     expect(oasRes.statusCode).toBe(200)
     const paths = oasRes.json<{ paths: Record<string, unknown> }>().paths
     expect(paths['/v1/render']).toBeDefined()
     expect(paths['/v1/code']).toBeDefined()
     expect(paths['/v1/html']).toBeDefined()
+
+    const tplRes = await app.inject({ method: 'GET', url: '/v1/templates' })
+    expect(tplRes.statusCode).toBe(200)
+    const { templates } = tplRes.json<{
+      templates: Array<{ name: string; general: boolean }>
+    }>()
+    const byName = new Map(templates.map((t) => [t.name, t.general]))
+    expect(byName.get('brief')).toBe(true)
+    expect(byName.get('receipt')).toBe(false)
+    expect(byName.get('digest')).toBe(false)
   })
 
   it('renders single PNG with math, callout, mermaid, echarts, and inline assets', async () => {

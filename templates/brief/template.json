@@ -1,6 +1,7 @@
 {
   "name": "brief",
   "description": "面向 IM 汇报与 Agent 长任务的现代简报模板，高信息密度且层次分明",
+  "general": true,
   "defaultPalette": "light",
   "defaults": {
     "width": 780,

@@ -47,7 +47,7 @@ volumes:
   - ./custom-fonts:/app/custom-fonts:ro
 ```
 
-- 外部模板按子目录加载，同名覆盖内置模板，每个目录包含 `template.json`、`layout.html`（须含 `{{body}}`）和 `style.css`。
+- 外部模板按子目录加载，同名覆盖内置模板，每个目录包含 `template.json`、`layout.html`（须含 `{{body}}`）和 `style.css`；在 `template.json` 中设置 `"general": true` 可将其标记为通用模板（不写默认为 `false`）。
 - 自定义字体支持 `.woff2`、`.woff`、`.ttf`、`.otf`，启动时自动注入 `@font-face`。
 
 ## 说明

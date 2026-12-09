@@ -137,6 +137,7 @@ export interface TemplateDefaults {
 export interface TemplateManifest {
   name: string
   description: string
+  general: boolean
   defaultPalette: string
   defaults: TemplateDefaults
   slots: string[]

@@ -1,6 +1,7 @@
 {
   "name": "terminal",
   "description": "极客终端与代码排查窗口风格，带窗口顶栏、等宽标题前缀与状态底栏",
+  "general": true,
   "defaultPalette": "dark",
   "defaults": {
     "width": 820,

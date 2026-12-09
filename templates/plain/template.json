@@ -1,6 +1,7 @@
 {
   "name": "plain",
   "description": "极简无装饰文档流模板，适合紧凑展示或配合 customCss 完全自定义样式",
+  "general": true,
   "defaultPalette": "light",
   "defaults": {
     "width": 760,

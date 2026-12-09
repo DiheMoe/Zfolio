@@ -210,6 +210,7 @@ export async function createHttpServer(deps: HttpServerDeps): Promise<FastifyIns
         name: tpl.manifest.name,
         description: tpl.manifest.description,
         source: tpl.source,
+        general: tpl.manifest.general,
         defaultPalette: tpl.manifest.defaultPalette,
         defaults: tpl.manifest.defaults,
         slots: tpl.manifest.slots,

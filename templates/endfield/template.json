@@ -1,6 +1,7 @@
 {
   "name": "endfield",
   "description": "明日方舟：终末地工业机能风，冷灰网格底板、锐利直角纸面、荧光黄警示标记与工业编号层次",
+  "general": true,
   "defaultPalette": "endfield",
   "defaults": {
     "width": 780,
