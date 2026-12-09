@@ -1,0 +1,13 @@
+{
+  "name": "plain",
+  "description": "极简无装饰文档流模板，适合紧凑展示或配合 customCss 完全自定义样式",
+  "defaultPalette": "light",
+  "defaults": {
+    "width": 760,
+    "padding": 32,
+    "fontSize": 15.5,
+    "lineHeight": 1.62,
+    "borderRadius": 6
+  },
+  "slots": ["header", "body", "footer", "watermark"]
+}

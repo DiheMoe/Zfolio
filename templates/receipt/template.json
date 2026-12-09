@@ -1,0 +1,13 @@
+{
+  "name": "receipt",
+  "description": "热敏小票与账单清单风格，锯齿纸边、等宽数字与底部条码装饰，适合用量账单、签到流水与任务结算",
+  "defaultPalette": "warm-paper",
+  "defaults": {
+    "width": 520,
+    "padding": 26,
+    "fontSize": 13.5,
+    "lineHeight": 1.6,
+    "borderRadius": 0
+  },
+  "slots": ["header", "body", "footer", "watermark"]
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+tmp/
+.env
+*.png
+*.jpg
+*.jpeg
+*.webp

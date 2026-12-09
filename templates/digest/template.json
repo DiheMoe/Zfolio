@@ -1,0 +1,13 @@
+{
+  "name": "digest",
+  "description": "早报与每日资讯快报头版风格，强刊头期号、编号要点卡片与高扫读节奏，适合新闻早报与群聊总结",
+  "defaultPalette": "light",
+  "defaults": {
+    "width": 720,
+    "padding": 34,
+    "fontSize": 15,
+    "lineHeight": 1.68,
+    "borderRadius": 8
+  },
+  "slots": ["header", "body", "footer", "watermark"]
+}

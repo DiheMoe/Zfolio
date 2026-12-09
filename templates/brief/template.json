@@ -1,0 +1,13 @@
+{
+  "name": "brief",
+  "description": "面向 IM 汇报与 Agent 长任务的现代简报模板，高信息密度且层次分明",
+  "defaultPalette": "light",
+  "defaults": {
+    "width": 780,
+    "padding": 32,
+    "fontSize": 15,
+    "lineHeight": 1.65,
+    "borderRadius": 10
+  },
+  "slots": ["header", "body", "footer", "watermark"]
+}

@@ -1,0 +1,183 @@
+.zf-card-canvas {
+  background: var(--zf-canvas-bg);
+  background-image:
+    radial-gradient(circle at 18% 12%, color-mix(in srgb, var(--zf-accent) 16%, transparent) 0%, transparent 45%),
+    var(--zf-canvas-bg);
+  padding: 36px;
+}
+
+.zf-card-panel {
+  position: relative;
+  background: var(--zf-surface);
+  color: var(--zf-fg);
+  border-radius: var(--zf-radius);
+  border: 1px solid color-mix(in srgb, var(--zf-border) 80%, transparent);
+  box-shadow: var(--zf-shadow);
+  overflow: hidden;
+}
+
+.zf-card-glow {
+  height: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--zf-accent) 0%,
+    color-mix(in srgb, var(--zf-accent) 60%, #ec4899) 55%,
+    color-mix(in srgb, var(--zf-accent) 45%, #f59e0b) 100%
+  );
+}
+
+.zf-card-panel .zf-header {
+  padding: var(--zf-padding) var(--zf-padding) 0;
+}
+
+.zf-card-panel .zf-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.zf-card-panel .zf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--zf-accent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--zf-accent) 32%, transparent);
+}
+
+.zf-card-panel .zf-header-time {
+  font-size: 12px;
+  color: var(--zf-muted);
+}
+
+.zf-card-panel .zf-doc-title {
+  font-size: 1.85em;
+  font-weight: 800;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+  color: var(--zf-fg);
+}
+
+.zf-card-panel .zf-doc-subtitle {
+  margin-top: 8px;
+  font-size: 1em;
+  color: var(--zf-muted);
+}
+
+.zf-card-panel .zf-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.zf-card-panel .zf-tag {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--zf-accent-soft);
+  color: var(--zf-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.zf-card-panel .zf-header + .zf-card-body {
+  padding-top: calc(var(--zf-padding) * 0.72);
+}
+
+.zf-card-body {
+  padding: var(--zf-padding);
+}
+
+.zf-card-panel .zf-prose h1 {
+  font-size: 1.65em;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 1.3em 0 0.55em;
+}
+
+.zf-card-panel .zf-prose h2 {
+  font-size: 1.3em;
+  font-weight: 750;
+  margin: 1.4em 0 0.5em;
+  color: var(--zf-fg);
+}
+
+.zf-card-panel .zf-prose h3 {
+  font-size: 1.1em;
+  font-weight: 700;
+  margin: 1.2em 0 0.45em;
+  color: var(--zf-accent);
+}
+
+.zf-card-panel .zf-prose blockquote {
+  margin: 0 0 1em;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: var(--zf-quote-bg);
+  border-left: 4px solid var(--zf-accent);
+  color: var(--zf-muted);
+}
+
+.zf-card-panel .zf-prose hr {
+  height: 1px;
+  margin: 1.6em 0;
+  background: linear-gradient(90deg, transparent, var(--zf-border-strong), transparent);
+}
+
+.zf-card-panel .zf-prose table {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--zf-border);
+}
+
+.zf-card-panel .zf-prose table th {
+  font-weight: 700;
+  background: var(--zf-table-head-bg);
+  border-bottom: 1px solid var(--zf-border-strong);
+}
+
+.zf-card-panel .zf-prose table td {
+  border-bottom: 1px solid var(--zf-border);
+}
+
+.zf-card-panel .zf-prose table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.zf-card-panel .zf-codeblock {
+  border-radius: 12px;
+}
+
+.zf-card-panel .zf-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 var(--zf-padding) calc(var(--zf-padding) * 0.72);
+  padding-top: 14px;
+  border-top: 1px dashed var(--zf-border-strong);
+  font-size: 12px;
+  color: var(--zf-muted);
+}
+
+.zf-card-panel .zf-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.zf-card-panel .zf-page-indicator {
+  font-family: var(--zf-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--zf-surface-muted);
+  border: 1px solid var(--zf-border);
+  color: var(--zf-fg);
+}

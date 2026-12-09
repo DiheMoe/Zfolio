@@ -1,0 +1,29 @@
+services:
+  zfolio:
+    build: .
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    ports:
+      - "${ZFOLIO_HOST:-127.0.0.1}:${ZFOLIO_PORT:-8080}:8080"
+    environment:
+      ZFOLIO_API_KEY: ${ZFOLIO_API_KEY:-}
+      ZFOLIO_LOG_LEVEL: ${ZFOLIO_LOG_LEVEL:-info}
+      ZFOLIO_ENABLE_DOCS: ${ZFOLIO_ENABLE_DOCS:-true}
+      ZFOLIO_CONCURRENCY: ${ZFOLIO_CONCURRENCY:-2}
+      ZFOLIO_ALLOW_REMOTE_IMAGES: ${ZFOLIO_ALLOW_REMOTE_IMAGES:-true}
+      ZFOLIO_REMOTE_IMAGE_ALLOWLIST: ${ZFOLIO_REMOTE_IMAGE_ALLOWLIST:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9090/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      start_period: 45s
+      start_interval: 1s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 30s

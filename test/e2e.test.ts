@@ -1,0 +1,385 @@
+import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import pino from 'pino'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { CodeHighlighter } from '../src/markdown/highlighter.js'
+import { MarkdownPipeline } from '../src/markdown/parser.js'
+import { AssetStore } from '../src/renderer/assets.js'
+import { RenderCache } from '../src/renderer/cache.js'
+import { RenderEngine } from '../src/renderer/engine.js'
+import { BrowserPool } from '../src/renderer/pool.js'
+import { createHttpServer } from '../src/server/http.js'
+import { TemplateRegistry } from '../src/template/loader.js'
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const TINY_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+function resolveChromiumPath(): string | undefined {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+  }
+  const cacheDir = join(homedir(), '.cache', 'ms-playwright')
+  if (!existsSync(cacheDir)) return undefined
+  const shells = readdirSync(cacheDir)
+    .filter((name) => name.startsWith('chromium_headless_shell-'))
+    .sort()
+    .reverse()
+  for (const dir of shells) {
+    const candidate = join(cacheDir, dir, 'chrome-headless-shell-linux64', 'chrome-headless-shell')
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+describe('HTTP API and Playwright rendering E2E', () => {
+  const templates = new TemplateRegistry(resolve(process.cwd(), 'templates'))
+  const assets = new AssetStore()
+  const highlighter = new CodeHighlighter()
+  const markdown = new MarkdownPipeline(highlighter)
+  const pool = new BrowserPool(
+    {
+      concurrency: 2,
+      maxQueueSize: 8,
+      maxRendersPerPage: 20,
+      renderTimeoutMs: 30_000,
+      locale: 'zh-CN',
+      executablePath: resolveChromiumPath(),
+      networkPolicy: {
+        allowRemoteImages: false,
+        remoteImageTimeoutMs: 3000,
+        remoteImageMaxBytes: 1024 * 1024,
+        remoteImageAllowlist: [],
+      },
+    },
+    assets,
+  )
+  const cache = new RenderCache({ maxEntries: 16, maxBytes: 16 * 1024 * 1024, ttlMs: 60_000 })
+  const engine = new RenderEngine({
+    templates,
+    markdown,
+    highlighter,
+    pool,
+    cache,
+    opts: { locale: 'zh-CN', maxSingleHeight: 16_000 },
+  })
+
+  let app: Awaited<ReturnType<typeof createHttpServer>>
+
+  beforeAll(async () => {
+    assets.warmup()
+    await pool.warmup()
+    app = await createHttpServer({
+      engine,
+      templates,
+      logger: pino({ level: 'silent' }),
+      version: '0.1.0-test',
+      enableDocs: false,
+    })
+  })
+
+  afterAll(async () => {
+    await app.close()
+    await pool.shutdown()
+    highlighter.dispose()
+  })
+
+  it('generates valid OpenAPI schema for all render endpoints', async () => {
+    const oasRes = await app.inject({ method: 'GET', url: '/openapi.json' })
+    expect(oasRes.statusCode).toBe(200)
+    const paths = oasRes.json<{ paths: Record<string, unknown> }>().paths
+    expect(paths['/v1/render']).toBeDefined()
+    expect(paths['/v1/code']).toBeDefined()
+    expect(paths['/v1/html']).toBeDefined()
+  })
+
+  it('renders single PNG with math, callout, mermaid, echarts, and inline assets', async () => {
+    const md = [
+      '---',
+      'badge: Agent 汇报',
+      'title: Zfolio 集成测试报告',
+      'tags: [Zefiro, QQ]',
+      '---',
+      '> [!TIP] 核心结论',
+      '> 所有渲染管线均正常运行。',
+      '',
+      '公式：$$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$',
+      '',
+      '![内联像素](asset://dot.png)',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A[Markdown] --> B[Zfolio]',
+      '  B --> C[PNG]',
+      '```',
+      '',
+      '```echarts',
+      '{"xAxis":{"type":"category","data":["Mon","Tue","Wed"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[12,24,18]}]}',
+      '```',
+    ].join('\n')
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: md,
+        template: 'brief',
+        assets: { 'dot.png': TINY_PNG_DATA_URI },
+      },
+    })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toBe('image/png')
+    expect(Number(res.headers['x-image-width'])).toBeGreaterThan(1000)
+    expect(Number(res.headers['x-image-height'])).toBeGreaterThan(800)
+    expect(res.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+  })
+
+  it('renders paginated multi-page output and respects maxPages truncation', async () => {
+    const md = [
+      '## 第一节',
+      '第一段内容，用于验证按二级标题切分分页。',
+      '',
+      '## 第二节',
+      '第二段内容，应该出现在第二页。',
+      '',
+      '## 第三节',
+      '第三段内容，超出 maxPages 后应该被截断标记。',
+    ].join('\n')
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: md,
+        template: 'card',
+        output: {
+          mode: 'paginate',
+          splitBy: 'h2',
+          maxPages: 2,
+          format: 'jpeg',
+          scale: 1,
+        },
+      },
+    })
+
+    expect(res.statusCode).toBe(200)
+    const body = res.json<{
+      mode: string
+      truncated: boolean
+      pages: { index: number; total: number; format: string; data: string }[]
+    }>()
+    expect(body.mode).toBe('paginate')
+    expect(body.truncated).toBe(true)
+    expect(body.pages).toHaveLength(2)
+    expect(body.pages[0]?.index).toBe(1)
+    expect(body.pages[1]?.index).toBe(2)
+    expect(body.pages[0]?.total).toBe(2)
+    expect(Buffer.from(body.pages[0]!.data, 'base64').subarray(0, 2)).toEqual(
+      Buffer.from([0xff, 0xd8]),
+    )
+  })
+
+  it('returns structured JSON errors for unknown template, unknown palette, and height overflow', async () => {
+    const missingTpl = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: { markdown: '# hi', template: 'nonexistent' },
+    })
+    expect(missingTpl.statusCode).toBe(404)
+    expect(missingTpl.headers['content-type']).toContain('application/json')
+    expect(missingTpl.json<{ code: string }>().code).toBe('TEMPLATE_NOT_FOUND')
+
+    const missingPal = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: { markdown: '# hi', palette: 'nonexistent' },
+    })
+    expect(missingPal.statusCode).toBe(400)
+    expect(missingPal.json<{ code: string }>().code).toBe('PALETTE_NOT_FOUND')
+
+    const tooTall = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段长内容用于触发单图高度上限校验。\n`).join('\n'),
+        output: { mode: 'single', maxHeight: 500 },
+      },
+    })
+    expect(tooTall.statusCode).toBe(422)
+    expect(tooTall.json<{ code: string }>().code).toBe('CONTENT_TOO_TALL')
+  })
+
+  it('renders CodeSnap snippet images with highlights and rejects unknown themes', async () => {
+    const codeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/code',
+      payload: {
+        code: [
+          'func handle(ctx context.Context) error {',
+          '    resp, err := client.Render(ctx, req)',
+          '    if err != nil {',
+          '        return fmt.Errorf("渲染失败：%w", err)',
+          '    }',
+          '    return sendImage(ctx, resp.Bytes)',
+          '}',
+        ].join('\n'),
+        language: 'go',
+        filename: 'internal/adapter/out/zfolio/client.go',
+        theme: 'tokyo-night',
+        backdrop: 'sunset',
+        startLine: 40,
+        highlightLines: ['41-42'],
+        addedLines: [45],
+        dimUnhighlighted: true,
+        watermark: 'ZefiroBot',
+      },
+    })
+
+    expect(codeRes.statusCode).toBe(200)
+    expect(codeRes.headers['content-type']).toBe('image/png')
+    expect(Number(codeRes.headers['x-image-width'])).toBeGreaterThan(800)
+    expect(codeRes.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+
+    const badTheme = await app.inject({
+      method: 'POST',
+      url: '/v1/code',
+      payload: { code: 'const x = 1', language: 'ts', theme: 'no-such-theme' },
+    })
+    expect(badTheme.statusCode).toBe(400)
+    expect(badTheme.json<{ code: string }>().code).toBe('INVALID_REQUEST')
+  })
+
+  it('renders raw HTML fragments, fixed-size full documents, selector crops, and disables page scripts', async () => {
+    const fragRes = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: {
+        html: '<div id="box"><img src="asset://avatar.png" width="24" height="24"><span>签到成功</span></div>',
+        css: '#box { padding: 24px; border-radius: 16px; background: #1e293b; color: #fff; }',
+        width: 480,
+        transparent: true,
+        assets: { 'avatar.png': TINY_PNG_DATA_URI },
+      },
+    })
+    expect(fragRes.statusCode).toBe(200)
+    expect(fragRes.headers['content-type']).toBe('image/png')
+    expect(Number(fragRes.headers['x-image-width'])).toBe(960)
+    expect(fragRes.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+
+    const fixedDocRes = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: {
+        html: '<!doctype html><html><body style="background:#0f172a;color:#fff;padding:20px"><div id="target">OK</div><script>document.getElementById("target").style.height="600px"</script></body></html>',
+        width: 500,
+        height: 260,
+        output: { scale: 1 },
+      },
+    })
+    expect(fixedDocRes.statusCode).toBe(200)
+    expect(Number(fixedDocRes.headers['x-image-width'])).toBe(500)
+    expect(Number(fixedDocRes.headers['x-image-height'])).toBe(260)
+
+    const jsBlockedRes = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: {
+        html: '<div id="box" style="height:80px">A</div><script>document.getElementById("box").style.height="240px"</script>',
+        width: 400,
+        selector: '#box',
+        output: { scale: 1 },
+      },
+    })
+    expect(jsBlockedRes.statusCode).toBe(200)
+    expect(Number(jsBlockedRes.headers['x-image-height'])).toBe(80)
+
+    const missingSel = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: { html: '<div>hi</div>', selector: '#does-not-exist' },
+    })
+    expect(missingSel.statusCode).toBe(400)
+    expect(missingSel.json<{ code: string }>().code).toBe('INVALID_REQUEST')
+  })
+
+  it('supports mode auto, mobile preset, QR code slot, PNG compression, and Bearer API key auth', async () => {
+    const rawPng = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '需要区分**「份额占比下降」**与**「业务衰退」**。',
+        template: 'endfield',
+        meta: {
+          title: '短消息自动单图',
+          qrcode: { url: 'https://example.com/r/123', label: '扫码查看原文' },
+        },
+        style: { preset: 'mobile' },
+        output: { mode: 'auto', autoPaginateHeight: 2000, compress: false },
+      },
+    })
+    const shortAuto = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '需要区分**「份额占比下降」**与**「业务衰退」**。',
+        template: 'endfield',
+        meta: {
+          title: '短消息自动单图',
+          qrcode: { url: 'https://example.com/r/123', label: '扫码查看原文' },
+        },
+        style: { preset: 'mobile' },
+        output: { mode: 'auto', autoPaginateHeight: 2000, compress: true },
+      },
+    })
+    expect(shortAuto.statusCode).toBe(200)
+    const rawBody = rawPng.json<{ pages: { data: string }[] }>()
+    const shortBody = shortAuto.json<{
+      mode: string
+      pages: { width: number; height: number; data: string }[]
+    }>()
+    expect(shortBody.mode).toBe('single')
+    expect(shortBody.pages).toHaveLength(1)
+    expect(shortBody.pages[0]?.width).toBe(1040)
+    expect(shortBody.pages[0]!.data.length).toBeLessThan(rawBody.pages[0]!.data.length)
+
+    const longAuto = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: Array.from({ length: 18 }, (_, i) => `## 第 ${i + 1} 节\n这是一段用于触发 auto 模式自动分页的测试正文。\n`).join('\n'),
+        template: 'digest',
+        output: { mode: 'auto', autoPaginateHeight: 800, pageHeight: 700, maxPages: 3 },
+      },
+    })
+    expect(longAuto.statusCode).toBe(200)
+    const longBody = longAuto.json<{ mode: string; truncated: boolean; pages: unknown[] }>()
+    expect(longBody.mode).toBe('paginate')
+    expect(longBody.pages).toHaveLength(3)
+    expect(longBody.truncated).toBe(true)
+
+    const authedApp = await createHttpServer({
+      engine,
+      templates,
+      logger: pino({ level: 'silent' }),
+      version: '0.1.0-test',
+      enableDocs: false,
+      apiKey: 'secret-token-123',
+    })
+    try {
+      const noKey = await authedApp.inject({ method: 'GET', url: '/v1/templates' })
+      expect(noKey.statusCode).toBe(401)
+      expect(noKey.json<{ code: string }>().code).toBe('UNAUTHORIZED')
+
+      const okKey = await authedApp.inject({
+        method: 'GET',
+        url: '/v1/templates',
+        headers: { authorization: 'Bearer secret-token-123' },
+      })
+      expect(okKey.statusCode).toBe(200)
+    } finally {
+      await authedApp.close()
+    }
+  })
+})

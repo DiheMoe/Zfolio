@@ -1,0 +1,13 @@
+{
+  "name": "editorial",
+  "description": "刊物与深度研报风格，衬线字体、双线刊头与学术三线表，适合长篇分析报告",
+  "defaultPalette": "warm-paper",
+  "defaults": {
+    "width": 760,
+    "padding": 44,
+    "fontSize": 16,
+    "lineHeight": 1.75,
+    "borderRadius": 4
+  },
+  "slots": ["header", "body", "footer", "watermark"]
+}
