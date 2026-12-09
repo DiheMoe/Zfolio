@@ -59,19 +59,26 @@ async function encodeImage(
   format: ImageFormat,
   quality: number,
   compress = false,
+  omitBackground = false,
 ): Promise<Buffer> {
+  let pipeline = sharp(pngBuffer)
+  if (!omitBackground) {
+    pipeline = pipeline.sharpen({ sigma: 0.5, m1: 0, m2: 1.2 })
+  }
   if (format === 'png') {
-    if (!compress) return pngBuffer
-    return sharp(pngBuffer)
+    if (!compress) {
+      return omitBackground ? pngBuffer : pipeline.png({ compressionLevel: 6 }).toBuffer()
+    }
+    return pipeline
       .png({ palette: true, quality, compressionLevel: 9, effort: 8 })
       .toBuffer()
   }
   if (format === 'jpeg') {
-    return sharp(pngBuffer)
+    return pipeline
       .jpeg({ quality, mozjpeg: true, chromaSubsampling: '4:4:4' })
       .toBuffer()
   }
-  return sharp(pngBuffer).webp({ quality, effort: 6 }).toBuffer()
+  return pipeline.webp({ quality, effort: 6 }).toBuffer()
 }
 
 async function hydrateDiagrams(
@@ -244,11 +251,12 @@ async function measureRoot(page: Page): Promise<{ width: number; height: number 
 
 async function captureRoot(page: Page, opts: CaptureOptions): Promise<RenderedPage> {
   const rect = opts.rect ?? (await measureRoot(page))
+  const omitBackground = opts.omitBackground ?? false
   const pngBuffer = await page.locator('#zf-root').screenshot({
     type: 'png',
-    omitBackground: opts.omitBackground ?? false,
+    omitBackground,
   })
-  const buffer = await encodeImage(pngBuffer, opts.format, opts.quality, opts.compress)
+  const buffer = await encodeImage(pngBuffer, opts.format, opts.quality, opts.compress, omitBackground)
   return {
     index: opts.index,
     total: opts.total,
@@ -411,7 +419,13 @@ export class RenderEngine {
               omitBackground: omitBg,
               fullPage: false,
             })
-            const buffer = await encodeImage(pngBuffer, spec.format, spec.quality, spec.compress)
+            const buffer = await encodeImage(
+              pngBuffer,
+              spec.format,
+              spec.quality,
+              spec.compress,
+              omitBg,
+            )
             return {
               index: 1,
               total: 1,
@@ -442,7 +456,13 @@ export class RenderEngine {
             type: 'png',
             omitBackground: omitBg,
           })
-          const buffer = await encodeImage(pngBuffer, spec.format, spec.quality, spec.compress)
+          const buffer = await encodeImage(
+            pngBuffer,
+            spec.format,
+            spec.quality,
+            spec.compress,
+            omitBg,
+          )
           return {
             index: 1,
             total: 1,

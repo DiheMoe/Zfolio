@@ -87,7 +87,7 @@ const AssetsSchema = z
 
 const BaseOutputFields = {
   format: z.enum(IMAGE_FORMATS).default('png'),
-  scale: z.number().int().min(1).max(3).default(2),
+  scale: z.number().int().min(1).max(3).default(3),
   quality: z.number().int().min(1).max(100).default(90),
   compress: z.boolean().default(false),
 }
@@ -175,7 +175,7 @@ export const PalettesResponseSchema = z.object({
 
 export const CodeSnapStyleSchema = z
   .object({
-    fontSize: z.number().min(11).max(28).default(14.5),
+    fontSize: z.number().min(11).max(28).default(15),
     lineHeight: z.number().min(1.2).max(2.4).default(1.65),
     paddingX: z.number().int().min(0).max(160).default(48),
     paddingY: z.number().int().min(0).max(160).default(44),

@@ -9,7 +9,7 @@ const LAUNCH_ARGS = [
   '--disable-dev-shm-usage',
   '--disable-accelerated-2d-canvas',
   '--disable-gpu',
-  '--font-render-hinting=medium',
+  '--font-render-hinting=full',
   '--hide-scrollbars',
   '--disable-background-timer-throttling',
   '--disable-backgrounding-occluded-windows',

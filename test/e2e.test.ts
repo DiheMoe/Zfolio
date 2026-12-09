@@ -275,7 +275,7 @@ describe('HTTP API and Playwright rendering E2E', () => {
     })
     expect(fragRes.statusCode).toBe(200)
     expect(fragRes.headers['content-type']).toBe('image/png')
-    expect(Number(fragRes.headers['x-image-width'])).toBe(960)
+    expect(Number(fragRes.headers['x-image-width'])).toBe(1440)
     expect(fragRes.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
 
     const fixedDocRes = await app.inject({
@@ -351,7 +351,7 @@ describe('HTTP API and Playwright rendering E2E', () => {
     }>()
     expect(shortBody.mode).toBe('single')
     expect(shortBody.pages).toHaveLength(1)
-    expect(shortBody.pages[0]?.width).toBe(1040)
+    expect(shortBody.pages[0]?.width).toBe(1560)
     expect(shortBody.pages[0]!.data.length).toBeLessThan(rawBody.pages[0]!.data.length)
 
     const longAuto = await app.inject({

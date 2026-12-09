@@ -37,7 +37,7 @@ RUN apt-get update && apt-get install -y -qq --no-install-recommends \
       libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libdbus-1-3 \
       libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 \
       libasound2 libexpat1 libudev1 \
-      fonts-noto-cjk fonts-noto-color-emoji \
+      fonts-noto-cjk fonts-noto-color-emoji fonts-inter-variable fonts-jetbrains-mono \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/* /tmp/* \
        /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/lintian/* \

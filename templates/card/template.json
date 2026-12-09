@@ -6,7 +6,7 @@
   "defaults": {
     "width": 820,
     "padding": 38,
-    "fontSize": 15.5,
+    "fontSize": 16,
     "lineHeight": 1.72,
     "borderRadius": 18
   },
