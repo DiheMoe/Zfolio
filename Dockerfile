@@ -12,7 +12,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile \
   && pnpm exec playwright install --only-shell chromium \
   && rm -rf /root/.cache/ms-playwright/ffmpeg-* \
-  && for d in /root/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64; do \
+  && for d in /root/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*; do \
        [ -d "$d" ] || continue; \
        find "$d/locales" -name '*.pak' ! -name 'en-US.pak' -delete 2>/dev/null || true; \
        rm -rf "$d/hyphen-data" "$d/ABOUT" "$d/deb.deps" "$d/rpm.deps" \
