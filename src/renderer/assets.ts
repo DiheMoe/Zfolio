@@ -2,20 +2,34 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import type { FontRegistry } from './fonts.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const requireFromHere = createRequire(import.meta.url)
 
-function resolveBundledScript(filename: string, pkgSpec: string): string {
-  const bundled = join(HERE, 'assets', filename)
-  if (existsSync(bundled)) return bundled
-  return requireFromHere.resolve(pkgSpec)
+function loadBundledGzipScript(filename: string, pkgSpec: string): StaticAsset {
+  const bundledGz = join(HERE, 'assets', `${filename}.gz`)
+  if (existsSync(bundledGz)) {
+    return {
+      body: readFileSync(bundledGz),
+      contentType: 'application/javascript; charset=utf-8',
+      contentEncoding: 'gzip',
+    }
+  }
+  const bundledPlain = join(HERE, 'assets', filename)
+  const filePath = existsSync(bundledPlain) ? bundledPlain : requireFromHere.resolve(pkgSpec)
+  return {
+    body: gzipSync(readFileSync(filePath), { level: 6 }),
+    contentType: 'application/javascript; charset=utf-8',
+    contentEncoding: 'gzip',
+  }
 }
 
 export interface StaticAsset {
   body: Buffer
   contentType: string
+  contentEncoding?: 'gzip'
 }
 
 export class AssetStore {
@@ -64,6 +78,15 @@ export class AssetStore {
 
   private getKatexCss(): StaticAsset {
     if (this.katexCss) return this.katexCss
+    const bundledCss = join(HERE, 'assets', 'katex', 'katex.min.css')
+    if (existsSync(bundledCss)) {
+      this.katexFontsDir = join(HERE, 'assets', 'katex', 'fonts')
+      this.katexCss = {
+        body: readFileSync(bundledCss),
+        contentType: 'text/css; charset=utf-8',
+      }
+      return this.katexCss
+    }
     const cssPath = requireFromHere.resolve('katex/dist/katex.min.css')
     this.katexFontsDir = join(dirname(cssPath), 'fonts')
     const raw = readFileSync(cssPath, 'utf8')
@@ -100,21 +123,13 @@ export class AssetStore {
 
   private getMermaidJs(): StaticAsset {
     if (this.mermaidJs) return this.mermaidJs
-    const filePath = resolveBundledScript('mermaid.min.js', 'mermaid/dist/mermaid.min.js')
-    this.mermaidJs = {
-      body: readFileSync(filePath),
-      contentType: 'application/javascript; charset=utf-8',
-    }
+    this.mermaidJs = loadBundledGzipScript('mermaid.min.js', 'mermaid/dist/mermaid.min.js')
     return this.mermaidJs
   }
 
   private getEchartsJs(): StaticAsset {
     if (this.echartsJs) return this.echartsJs
-    const filePath = resolveBundledScript('echarts.min.js', 'echarts/dist/echarts.min.js')
-    this.echartsJs = {
-      body: readFileSync(filePath),
-      contentType: 'application/javascript; charset=utf-8',
-    }
+    this.echartsJs = loadBundledGzipScript('echarts.min.js', 'echarts/dist/echarts.min.js')
     return this.echartsJs
   }
 }

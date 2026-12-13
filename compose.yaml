@@ -9,7 +9,7 @@ services:
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=128m
+      - /tmp:rw,noexec,nosuid,size=256m
     ports:
       - "${ZFOLIO_HOST:-127.0.0.1}:${ZFOLIO_PORT:-8080}:8080"
     environment:
@@ -22,7 +22,7 @@ services:
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9090/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       start_period: 45s
-      start_interval: 1s
+      start_interval: 2s
       interval: 30s
       timeout: 5s
       retries: 3

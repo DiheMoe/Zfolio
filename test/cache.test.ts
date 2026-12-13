@@ -70,4 +70,25 @@ describe('render cache', () => {
     expect(calls).toBe(2)
     expect(second.fromCache).toBe(false)
   })
+
+  it('produces identical keys regardless of object property order', () => {
+    const cache = new RenderCache({ maxEntries: 4, maxBytes: 1024, ttlMs: 60_000 })
+    const k1 = cache.key('markdown', {
+      b: 2,
+      a: { y: 'hello', x: [1, 2, 3] },
+      assets: { 'b.png': 'BBB', 'a.png': 'AAA' },
+    })
+    const k2 = cache.key('markdown', {
+      assets: { 'a.png': 'AAA', 'b.png': 'BBB' },
+      a: { x: [1, 2, 3], y: 'hello' },
+      b: 2,
+    })
+    const k3 = cache.key('markdown', {
+      assets: { 'a.png': 'AAA', 'b.png': 'CCC' },
+      a: { x: [1, 2, 3], y: 'hello' },
+      b: 2,
+    })
+    expect(k1).toBe(k2)
+    expect(k1).not.toBe(k3)
+  })
 })

@@ -8,24 +8,61 @@ importers:
 
   .:
     dependencies:
-      '@fastify/swagger':
-        specifier: ^9.7.0
-        version: 9.9.6(supports-color@7.2.0)
       '@fastify/swagger-ui':
         specifier: ^5.2.6
         version: 5.2.6
-      '@mdit/plugin-katex':
-        specifier: ^0.13.0
-        version: 0.13.1(markdown-it@14.3.3)
       '@shikijs/markdown-it':
         specifier: ^1.22.0
         version: 1.29.2
+      pino:
+        specifier: ^9.6.0
+        version: 9.14.0
+      playwright-core:
+        specifier: ^1.50.0
+        version: 1.65.2
+      sharp:
+        specifier: ^0.33.5
+        version: 0.33.5
+      shiki:
+        specifier: ^1.22.0
+        version: 1.29.2
+    devDependencies:
+      '@eslint/js':
+        specifier: ^9.19.0
+        version: 9.39.5
+      '@fastify/swagger':
+        specifier: ^9.7.0
+        version: 9.9.6(supports-color@7.2.0)
+      '@mdit/plugin-katex':
+        specifier: ^0.13.0
+        version: 0.13.1(markdown-it@14.3.3)
+      '@types/markdown-it':
+        specifier: ^14.1.2
+        version: 14.2.0
+      '@types/markdown-it-footnote':
+        specifier: ^3.0.4
+        version: 3.0.4
+      '@types/node':
+        specifier: ^22.13.0
+        version: 22.20.7
+      '@types/qrcode':
+        specifier: ^1.5.6
+        version: 1.5.6
+      echarts:
+        specifier: ^5.6.0
+        version: 5.6.0
+      eslint:
+        specifier: ^9.19.0
+        version: 9.39.5(supports-color@7.2.0)
       fastify:
         specifier: ^5.2.0
         version: 5.12.8
       fastify-type-provider-zod:
         specifier: ^4.0.2
         version: 4.0.2(fastify@5.12.8)(zod@3.25.76)
+      globals:
+        specifier: ^15.14.0
+        version: 15.15.0
       katex:
         specifier: ^0.16.11
         version: 0.16.47
@@ -47,58 +84,15 @@ importers:
       markdown-it-task-lists:
         specifier: ^2.1.1
         version: 2.1.1
-      pino:
-        specifier: ^9.6.0
-        version: 9.14.0
-      playwright-core:
-        specifier: ^1.50.0
-        version: 1.65.2
-      qrcode:
-        specifier: ^1.5.4
-        version: 1.5.4
-      sharp:
-        specifier: ^0.33.5
-        version: 0.33.5
-      shiki:
-        specifier: ^1.22.0
-        version: 1.29.2
-      yaml:
-        specifier: ^2.7.0
-        version: 2.9.1
-      zod:
-        specifier: ^3.24.0
-        version: 3.25.76
-    devDependencies:
-      '@eslint/js':
-        specifier: ^9.19.0
-        version: 9.39.5
-      '@types/markdown-it':
-        specifier: ^14.1.2
-        version: 14.2.0
-      '@types/markdown-it-footnote':
-        specifier: ^3.0.4
-        version: 3.0.4
-      '@types/node':
-        specifier: ^22.13.0
-        version: 22.20.7
-      '@types/qrcode':
-        specifier: ^1.5.6
-        version: 1.5.6
-      echarts:
-        specifier: ^5.6.0
-        version: 5.6.0
-      eslint:
-        specifier: ^9.19.0
-        version: 9.39.5(supports-color@7.2.0)
-      globals:
-        specifier: ^15.14.0
-        version: 15.15.0
       mermaid:
         specifier: ^11.12.0
         version: 11.17.2
       playwright:
         specifier: ^1.50.0
         version: 1.65.2
+      qrcode:
+        specifier: ^1.5.4
+        version: 1.5.4
       tsup:
         specifier: ^8.3.6
         version: 8.5.1(postcss@8.5.34)(supports-color@7.2.0)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1)
@@ -114,6 +108,12 @@ importers:
       vitest:
         specifier: ^3.0.5
         version: 3.2.7(@types/node@22.20.7)(supports-color@7.2.0)(tsx@4.23.15)(yaml@2.9.1)
+      yaml:
+        specifier: ^2.7.0
+        version: 2.9.1
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
 
 packages:
 

@@ -130,8 +130,10 @@ async function main(): Promise<void> {
 
   logger.info('开始预热渲染管线')
   assets.warmup()
-  await markdown.warmup(listPalettes().map((p) => p.shikiTheme))
-  await pool.warmup()
+  await Promise.all([
+    markdown.warmup(listPalettes().map((p) => p.shikiTheme)),
+    pool.warmup(),
+  ])
   logger.info('渲染管线预热完成')
 
   const httpServer = await createHttpServer({

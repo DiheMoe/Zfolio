@@ -1,6 +1,9 @@
 import QRCode from 'qrcode'
 import sharp from 'sharp'
 import type { Page } from 'playwright-core'
+
+// 每次渲染均为一次性 Buffer，上层已有 RenderCache，关闭 libvips 操作缓存可省下约 50 MB 常驻 RSS。
+sharp.cache(false)
 import { contentTooTall, invalidRequest, renderFailed, ZfolioError } from '../domain/errors.js'
 import { getPalette } from '../domain/palettes.js'
 import type {
@@ -61,13 +64,16 @@ async function encodeImage(
   compress = false,
   omitBackground = false,
 ): Promise<Buffer> {
+  if (format === 'png' && !compress && omitBackground) {
+    return pngBuffer
+  }
   let pipeline = sharp(pngBuffer)
   if (!omitBackground) {
     pipeline = pipeline.sharpen({ sigma: 0.5, m1: 0, m2: 1.2 })
   }
   if (format === 'png') {
     if (!compress) {
-      return omitBackground ? pngBuffer : pipeline.png({ compressionLevel: 6 }).toBuffer()
+      return pipeline.png({ compressionLevel: 6 }).toBuffer()
     }
     return pipeline
       .png({ palette: true, quality, compressionLevel: 9, effort: 8 })
@@ -202,8 +208,8 @@ async function hydrateDiagrams(
   }
 }
 
-async function waitForPageReady(page: Page, javaScriptEnabled = true): Promise<void> {
-  await page.evaluate(async (jsEnabled) => {
+async function waitForPageReady(page: Page, needsRaf = false): Promise<void> {
+  await page.evaluate(async (waitRaf) => {
     await document.fonts.ready.catch(() => {})
     const imgs = Array.from(document.images)
     await Promise.all(
@@ -216,16 +222,21 @@ async function waitForPageReady(page: Page, javaScriptEnabled = true): Promise<v
             }),
       ),
     )
-    // javaScriptEnabled=false 时 Chromium 不会调度 requestAnimationFrame 回调。
-    if (jsEnabled) {
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      )
+    // 仅在动态注入 SVG 图表后等待一帧提交绘制；javaScriptEnabled=false 时不调度 rAF。
+    if (waitRaf) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     }
-  }, javaScriptEnabled)
+  }, needsRaf)
 }
 
-interface CaptureOptions {
+interface ElementRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface EncodePageOptions {
   scale: number
   format: ImageFormat
   quality: number
@@ -233,15 +244,20 @@ interface CaptureOptions {
   index: number
   total: number
   omitBackground?: boolean
-  rect?: { width: number; height: number }
+  rect: ElementRect
 }
 
-async function measureRoot(page: Page): Promise<{ width: number; height: number }> {
+async function measureRoot(page: Page): Promise<ElementRect> {
   const rect = await page.evaluate(() => {
     const root = document.getElementById('zf-root')
     if (!root) return null
     const box = root.getBoundingClientRect()
-    return { width: Math.round(box.width), height: Math.round(box.height) }
+    return {
+      x: box.x,
+      y: box.y,
+      width: Math.round(box.width),
+      height: Math.round(box.height),
+    }
   })
   if (!rect) {
     throw renderFailed('页面缺少 #zf-root 渲染容器')
@@ -249,19 +265,32 @@ async function measureRoot(page: Page): Promise<{ width: number; height: number 
   return rect
 }
 
-async function captureRoot(page: Page, opts: CaptureOptions): Promise<RenderedPage> {
-  const rect = opts.rect ?? (await measureRoot(page))
-  const omitBackground = opts.omitBackground ?? false
-  const pngBuffer = await page.locator('#zf-root').screenshot({
+async function captureClipPng(
+  page: Page,
+  rect: ElementRect,
+  omitBackground: boolean,
+): Promise<Buffer> {
+  return page.screenshot({
     type: 'png',
     omitBackground,
+    clip: {
+      x: Math.max(0, rect.x),
+      y: Math.max(0, rect.y),
+      width: rect.width,
+      height: rect.height,
+    },
+    animations: 'disabled',
   })
+}
+
+async function finalizePage(pngBuffer: Buffer, opts: EncodePageOptions): Promise<RenderedPage> {
+  const omitBackground = opts.omitBackground ?? false
   const buffer = await encodeImage(pngBuffer, opts.format, opts.quality, opts.compress, omitBackground)
   return {
     index: opts.index,
     total: opts.total,
-    width: rect.width * opts.scale,
-    height: rect.height * opts.scale,
+    width: opts.rect.width * opts.scale,
+    height: opts.rect.height * opts.scale,
     format: opts.format,
     buffer,
   }
@@ -400,7 +429,7 @@ export class RenderEngine {
     )
     const omitBg = spec.transparent && spec.format === 'png'
 
-    const pageOut = await this.pool.run(
+    const rawShot = await this.pool.run(
       {
         width: spec.width,
         height: spec.height ?? 600,
@@ -418,21 +447,11 @@ export class RenderEngine {
               type: 'png',
               omitBackground: omitBg,
               fullPage: false,
+              animations: 'disabled',
             })
-            const buffer = await encodeImage(
-              pngBuffer,
-              spec.format,
-              spec.quality,
-              spec.compress,
-              omitBg,
-            )
             return {
-              index: 1,
-              total: 1,
-              width: spec.width * spec.scale,
-              height: spec.height * spec.scale,
-              format: spec.format,
-              buffer,
+              pngBuffer,
+              rect: { x: 0, y: 0, width: spec.width, height: spec.height },
             }
           }
 
@@ -440,7 +459,12 @@ export class RenderEngine {
             const el = document.querySelector(sel)
             if (!el) return null
             const box = el.getBoundingClientRect()
-            return { width: Math.round(box.width), height: Math.round(box.height) }
+            return {
+              x: box.x,
+              y: box.y,
+              width: Math.round(box.width),
+              height: Math.round(box.height),
+            }
           }, captureSelector)
 
           if (!rect || rect.width <= 0 || rect.height <= 0) {
@@ -452,25 +476,15 @@ export class RenderEngine {
             throw contentTooTall(rect.height, heightLimit)
           }
 
-          const pngBuffer = await page.locator(captureSelector).first().screenshot({
-            type: 'png',
-            omitBackground: omitBg,
-          })
-          const buffer = await encodeImage(
-            pngBuffer,
-            spec.format,
-            spec.quality,
-            spec.compress,
-            omitBg,
-          )
-          return {
-            index: 1,
-            total: 1,
-            width: rect.width * spec.scale,
-            height: rect.height * spec.scale,
-            format: spec.format,
-            buffer,
-          }
+          const pngBuffer =
+            rect.x >= 0 && rect.y >= 0
+              ? await captureClipPng(page, rect, omitBg)
+              : await page.locator(captureSelector).first().screenshot({
+                  type: 'png',
+                  omitBackground: omitBg,
+                  animations: 'disabled',
+                })
+          return { pngBuffer, rect }
         } catch (err) {
           if (err instanceof ZfolioError) throw err
           throw renderFailed(
@@ -480,6 +494,17 @@ export class RenderEngine {
         }
       },
     )
+
+    const pageOut = await finalizePage(rawShot.pngBuffer, {
+      scale: spec.scale,
+      format: spec.format,
+      quality: spec.quality,
+      compress: spec.compress,
+      index: 1,
+      total: 1,
+      omitBackground: omitBg,
+      rect: rawShot.rect,
+    })
 
     return {
       mode: 'single',
@@ -499,29 +524,22 @@ export class RenderEngine {
       this.opts.customFontsCss,
     )
     const viewportWidth = spec.width ?? spec.maxWidth
+    const omitBg = transparent && spec.format === 'png'
 
-    const pageOut = await this.pool.run(
+    const rawShot = await this.pool.run(
       { width: viewportWidth, scale: spec.scale, inlineAssets: {} },
       async (page) => {
         try {
           await page.setContent(html, { waitUntil: 'load' })
-          await waitForPageReady(page)
+          await waitForPageReady(page, false)
 
           const rect = await measureRoot(page)
           if (rect.height > this.opts.maxSingleHeight) {
             throw contentTooTall(rect.height, this.opts.maxSingleHeight)
           }
 
-          return await captureRoot(page, {
-            scale: spec.scale,
-            format: spec.format,
-            quality: spec.quality,
-            compress: spec.compress,
-            index: 1,
-            total: 1,
-            omitBackground: transparent && spec.format === 'png',
-            rect,
-          })
+          const pngBuffer = await captureClipPng(page, rect, omitBg)
+          return { pngBuffer, rect }
         } catch (err) {
           if (err instanceof ZfolioError) throw err
           throw renderFailed(
@@ -531,6 +549,17 @@ export class RenderEngine {
         }
       },
     )
+
+    const pageOut = await finalizePage(rawShot.pngBuffer, {
+      scale: spec.scale,
+      format: spec.format,
+      quality: spec.quality,
+      compress: spec.compress,
+      index: 1,
+      total: 1,
+      omitBackground: omitBg,
+      rect: rawShot.rect,
+    })
 
     return {
       mode: 'single',
@@ -571,18 +600,26 @@ export class RenderEngine {
       customFontsCss: this.opts.customFontsCss,
     })
 
-    const { resolvedMode, pages, truncated } = await this.pool.run(
-      { width, scale: spec.output.scale, inlineAssets: spec.assets },
-      async (page) => {
+    const hasDiagrams = parsed.features.mermaid || parsed.features.echarts
+    const pageEncodePromises: Promise<RenderedPage>[] = []
+
+    let resolvedMode: OutputMode
+    let truncated: boolean
+    try {
+      const outcome = await this.pool.run(
+        { width, scale: spec.output.scale, inlineAssets: spec.assets },
+        async (page) => {
         try {
           await page.setContent(html, { waitUntil: 'load' })
-          await hydrateDiagrams(
-            page,
-            parsed.features,
-            palette,
-            spec.style.accent ?? palette.tokens.accent,
-          )
-          await waitForPageReady(page)
+          if (hasDiagrams) {
+            await hydrateDiagrams(
+              page,
+              parsed.features,
+              palette,
+              spec.style.accent ?? palette.tokens.accent,
+            )
+          }
+          await waitForPageReady(page, hasDiagrams)
 
           const rootRect = await measureRoot(page)
 
@@ -595,16 +632,19 @@ export class RenderEngine {
             if (rootRect.height > heightLimit) {
               throw contentTooTall(rootRect.height, heightLimit)
             }
-            const single = await captureRoot(page, {
-              scale: spec.output.scale,
-              format: spec.output.format,
-              quality: spec.output.quality,
-              compress: spec.output.compress,
-              index: 1,
-              total: 1,
-              rect: rootRect,
-            })
-            return { resolvedMode: 'single' as OutputMode, pages: [single], truncated: false }
+            const pngBuffer = await captureClipPng(page, rootRect, false)
+            pageEncodePromises.push(
+              finalizePage(pngBuffer, {
+                scale: spec.output.scale,
+                format: spec.output.format,
+                quality: spec.output.quality,
+                compress: spec.output.compress,
+                index: 1,
+                total: 1,
+                rect: rootRect,
+              }),
+            )
+            return { resolvedMode: 'single' as OutputMode, truncated: false }
           }
 
           const { slices, truncated: wasTruncated } = await computePageSlices(
@@ -615,15 +655,14 @@ export class RenderEngine {
           )
 
           const total = slices.length
-          const captured: RenderedPage[] = []
 
           for (let pageIdx = 0; pageIdx < total; pageIdx++) {
             const indices = slices[pageIdx] ?? []
-            await page.evaluate(
+            const pageRect = await page.evaluate(
               ({ visibleIndices, currentNum, totalNum }) => {
                 const root = document.getElementById('zf-root')
                 const prose = root?.querySelector<HTMLElement>('.zf-prose')
-                if (!root || !prose) return
+                if (!root || !prose) return null
 
                 const visibleSet = new Set(visibleIndices)
                 const firstVisible = visibleIndices[0]
@@ -651,24 +690,39 @@ export class RenderEngine {
                 for (const el of indicators) {
                   el.textContent = `${currentNum} / ${totalNum}`
                 }
+
+                const box = root.getBoundingClientRect()
+                return {
+                  x: box.x,
+                  y: box.y,
+                  width: Math.round(box.width),
+                  height: Math.round(box.height),
+                }
               },
               { visibleIndices: indices, currentNum: pageIdx + 1, totalNum: total },
             )
 
-            const shot = await captureRoot(page, {
-              scale: spec.output.scale,
-              format: spec.output.format,
-              quality: spec.output.quality,
-              compress: spec.output.compress,
-              index: pageIdx + 1,
-              total,
-            })
-            captured.push(shot)
+            if (!pageRect) {
+              throw renderFailed('页面缺少 #zf-root 渲染容器')
+            }
+
+            const pngBuffer = await captureClipPng(page, pageRect, false)
+            // 截完当前页立即丢给 libvips 线程池编码，同时 Chromium 继续切下一页，实现流水线并行。
+            pageEncodePromises.push(
+              finalizePage(pngBuffer, {
+                scale: spec.output.scale,
+                format: spec.output.format,
+                quality: spec.output.quality,
+                compress: spec.output.compress,
+                index: pageIdx + 1,
+                total,
+                rect: pageRect,
+              }),
+            )
           }
 
           return {
             resolvedMode: 'paginate' as OutputMode,
-            pages: captured,
             truncated: wasTruncated,
           }
         } catch (err) {
@@ -680,6 +734,16 @@ export class RenderEngine {
         }
       },
     )
+      resolvedMode = outcome.resolvedMode
+      truncated = outcome.truncated
+    } catch (err) {
+      if (pageEncodePromises.length > 0) {
+        void Promise.allSettled(pageEncodePromises)
+      }
+      throw err
+    }
+
+    const pages = await Promise.all(pageEncodePromises)
 
     return {
       mode: resolvedMode,

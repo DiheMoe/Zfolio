@@ -195,6 +195,87 @@ function fulfillFallbackImage(route: Route): Promise<void> {
   })
 }
 
+interface CachedRemoteImage {
+  body: Buffer
+  contentType: string
+  createdAt: number
+}
+
+export class RemoteImageCache {
+  private readonly maxEntries: number
+  private readonly maxBytes: number
+  private readonly ttlMs: number
+  private readonly entries = new Map<string, CachedRemoteImage>()
+  private readonly inFlight = new Map<string, Promise<{ body: Buffer; contentType: string }>>()
+  private currentBytes = 0
+
+  constructor(opts?: { maxEntries?: number; maxBytes?: number; ttlMs?: number }) {
+    this.maxEntries = opts?.maxEntries ?? 64
+    this.maxBytes = opts?.maxBytes ?? 16 * 1024 * 1024
+    this.ttlMs = opts?.ttlMs ?? 60_000
+  }
+
+  async getOrFetch(
+    url: string,
+    fetcher: () => Promise<{ body: Buffer; contentType: string }>,
+  ): Promise<{ body: Buffer; contentType: string }> {
+    const cached = this.entries.get(url)
+    if (cached) {
+      if (Date.now() - cached.createdAt < this.ttlMs) {
+        this.entries.delete(url)
+        this.entries.set(url, cached)
+        return { body: cached.body, contentType: cached.contentType }
+      }
+      this.currentBytes -= cached.body.length
+      this.entries.delete(url)
+    }
+
+    const pending = this.inFlight.get(url)
+    if (pending) return pending
+
+    const promise = fetcher()
+      .then((res) => {
+        this.store(url, res)
+        this.inFlight.delete(url)
+        return res
+      })
+      .catch((err) => {
+        this.inFlight.delete(url)
+        throw err
+      })
+
+    this.inFlight.set(url, promise)
+    return promise
+  }
+
+  private store(url: string, res: { body: Buffer; contentType: string }): void {
+    const size = res.body.length
+    if (size > this.maxBytes) return
+
+    const existing = this.entries.get(url)
+    if (existing) {
+      this.currentBytes -= existing.body.length
+      this.entries.delete(url)
+    }
+
+    while (this.entries.size >= this.maxEntries || this.currentBytes + size > this.maxBytes) {
+      const oldestKey = this.entries.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.entries.get(oldestKey)
+      if (!oldest) break
+      this.currentBytes -= oldest.body.length
+      this.entries.delete(oldestKey)
+    }
+
+    this.entries.set(url, {
+      body: res.body,
+      contentType: res.contentType,
+      createdAt: Date.now(),
+    })
+    this.currentBytes += size
+  }
+}
+
 export interface InlineAssetRef {
   current: Record<string, string>
 }
@@ -203,6 +284,7 @@ export function createRouteHandler(
   assets: AssetStore,
   inlineRef: InlineAssetRef,
   policy: NetworkPolicy,
+  remoteImageCache?: RemoteImageCache,
 ): (route: Route) => Promise<void> {
   return async (route: Route) => {
     const request = route.request()
@@ -220,10 +302,16 @@ export function createRouteHandler(
         await route.fulfill({ status: 404, body: '' })
         return
       }
+      const headers: Record<string, string> = {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      }
+      if (asset.contentEncoding) {
+        headers['Content-Encoding'] = asset.contentEncoding
+      }
       await route.fulfill({
         status: 200,
         contentType: asset.contentType,
-        headers: { 'Cache-Control': 'public, max-age=31536000, immutable' },
+        headers,
         body: asset.body,
       })
       return
@@ -256,7 +344,9 @@ export function createRouteHandler(
     }
 
     try {
-      const fetched = await fetchSafeRemoteImage(urlStr, policy)
+      const fetched = remoteImageCache
+        ? await remoteImageCache.getOrFetch(urlStr, () => fetchSafeRemoteImage(urlStr, policy))
+        : await fetchSafeRemoteImage(urlStr, policy)
       await route.fulfill({
         status: 200,
         contentType: fetched.contentType,

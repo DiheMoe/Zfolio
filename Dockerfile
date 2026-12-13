@@ -2,11 +2,23 @@ FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 make g++ \
-  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/*
-
 RUN npm install -g pnpm@12
+
+RUN node -e ' \
+  const fs = require("node:fs"); \
+  fs.mkdirSync("/tmp/fonts", { recursive: true }); \
+  const files = [ \
+    ["NotoSansCJK-VF.otf.ttc", "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/Variable/OTC/NotoSansCJK-VF.otf.ttc"], \
+    ["NotoSerifCJK-VF.otf.ttc", "https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/Variable/OTC/NotoSerifCJK-VF.otf.ttc"], \
+    ["JetBrainsMono-VF.ttf", "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/v2.304/fonts/variable/JetBrainsMono%5Bwght%5D.ttf"], \
+    ["JetBrainsMono-Italic-VF.ttf", "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/v2.304/fonts/variable/JetBrainsMono-Italic%5Bwght%5D.ttf"], \
+  ]; \
+  Promise.all(files.map(async ([name, url]) => { \
+    const res = await fetch(url); \
+    if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`); \
+    fs.writeFileSync(`/tmp/fonts/${name}`, Buffer.from(await res.arrayBuffer())); \
+  })).catch((err) => { console.error(err); process.exit(1); }); \
+'
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile \
@@ -24,7 +36,8 @@ COPY . .
 RUN pnpm build \
   && pnpm prune --prod \
   && rm -rf node_modules/.pnpm/playwright-core*/node_modules/playwright-core/lib/vite \
-  && find node_modules -path '*/katex/dist/fonts/*' -type f \( -name '*.ttf' -o -name '*.woff' \) -delete \
+       node_modules/.pnpm/playwright-core*/node_modules/playwright-core/lib/tools \
+       node_modules/.pnpm/playwright-core*/node_modules/playwright-core/bin \
   && find node_modules -type d \( -name 'test' -o -name 'tests' -o -name '__tests__' -o -name 'examples' \) -prune -exec rm -rf {} + 2>/dev/null || true \
   && find node_modules -type f \( -name '*.d.ts' -o -name '*.map' -o -name '*.md' -o -name 'CHANGELOG*' \) -delete 2>/dev/null || true
 
@@ -37,11 +50,14 @@ RUN apt-get update && apt-get install -y -qq --no-install-recommends \
       libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libdbus-1-3 \
       libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 \
       libasound2 libexpat1 libudev1 \
-      fonts-noto-cjk fonts-noto-color-emoji fonts-inter-variable fonts-jetbrains-mono \
+      fonts-noto-color-emoji fonts-inter-variable \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/* /tmp/* \
        /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/lintian/* \
   && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + 2>/dev/null || true
+
+COPY --from=builder /tmp/fonts /usr/local/share/fonts/zfolio
+RUN fc-cache -f
 
 RUN groupadd -r zfolio && useradd -r -g zfolio -m zfolio
 
