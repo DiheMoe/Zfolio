@@ -185,7 +185,10 @@ describe('HTTP API and Playwright rendering E2E', () => {
       page.on('pageerror', (err) => pageErrors.push(err.message))
 
       await page.setContent(
-        `<!doctype html><html><body>
+        `<!doctype html><html><head>
+          <link rel="stylesheet" href="${VIRTUAL_ASSET_ORIGIN}/katex/katex.min.css">
+        </head><body>
+          <span class="katex" style="font-family:KaTeX_Main">x</span>
           <div id="m"></div>
           <div id="e" style="width:400px;height:240px"></div>
           <script src="${VIRTUAL_ASSET_ORIGIN}/mermaid/mermaid.min.js"></script>
@@ -195,6 +198,10 @@ describe('HTTP API and Playwright rendering E2E', () => {
       )
 
       const hydrated = await page.evaluate(async () => {
+        await document.fonts.ready
+        const loadedKatexFonts = [...document.fonts]
+          .filter((f) => f.status === 'loaded' && f.family.includes('KaTeX_Main'))
+          .map((f) => f.family)
         const g = globalThis as unknown as {
           mermaid?: {
             initialize: (cfg: Record<string, unknown>) => void
@@ -214,6 +221,7 @@ describe('HTTP API and Playwright rendering E2E', () => {
             hasEcharts: Boolean(g.echarts),
             mermaidSvg: false,
             echartsSvg: false,
+            katexFontLoaded: loadedKatexFonts.length > 0,
           }
         }
         g.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
@@ -237,6 +245,7 @@ describe('HTTP API and Playwright rendering E2E', () => {
           hasEcharts: true,
           mermaidSvg: Boolean(document.querySelector('#m svg')),
           echartsSvg: Boolean(document.querySelector('#e svg')),
+          katexFontLoaded: loadedKatexFonts.length > 0,
         }
       })
 
@@ -246,6 +255,7 @@ describe('HTTP API and Playwright rendering E2E', () => {
         hasEcharts: true,
         mermaidSvg: true,
         echartsSvg: true,
+        katexFontLoaded: true,
       })
       await context.close()
     } finally {
@@ -341,6 +351,62 @@ describe('HTTP API and Playwright rendering E2E', () => {
     expect(Buffer.from(body.pages[0]!.data, 'base64').subarray(0, 2)).toEqual(
       Buffer.from([0xff, 0xd8]),
     )
+  })
+
+  it('splits oversized code blocks across pages for WebP and rejects unbreakable pages exceeding WebP pixel limits with 422', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const giantCode = Array.from({ length: 280 }, (_, i) => `const line_${i} = ${i}`).join('\n')
+      const md = ['## 第一页', '```ts', giantCode, '```', '', '## 第二页', '第二页普通内容。'].join('\n')
+      const splitRes = await app.inject({
+        method: 'POST',
+        url: '/v1/render',
+        payload: {
+          markdown: md,
+          output: {
+            mode: 'paginate',
+            splitBy: 'h2',
+            pageHeight: 1400,
+            maxPages: 10,
+            format: 'webp',
+            scale: 3,
+          },
+        },
+      })
+      expect(splitRes.statusCode).toBe(200)
+      const splitBody = splitRes.json<{
+        mode: string
+        pages: { width: number; height: number; format: string; data: string }[]
+      }>()
+      expect(splitBody.mode).toBe('paginate')
+      expect(splitBody.pages.length).toBeGreaterThanOrEqual(4)
+      for (const page of splitBody.pages) {
+        expect(page.format).toBe('webp')
+        expect(page.height).toBeLessThanOrEqual(16_383)
+      }
+
+      const giantSvgRes = await app.inject({
+        method: 'POST',
+        url: '/v1/render',
+        payload: {
+          markdown: '<svg width="600" height="6000" viewBox="0 0 600 6000"><rect width="600" height="6000" fill="#2563eb"/></svg>',
+          output: {
+            mode: 'paginate',
+            format: 'webp',
+            scale: 3,
+          },
+        },
+      })
+      expect(giantSvgRes.statusCode).toBe(422)
+      expect(giantSvgRes.json<{ code: string }>().code).toBe('CONTENT_TOO_TALL')
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   it('returns structured JSON errors for unknown template, unknown palette, and height overflow', async () => {
@@ -464,6 +530,15 @@ describe('HTTP API and Playwright rendering E2E', () => {
     })
     expect(missingSel.statusCode).toBe(400)
     expect(missingSel.json<{ code: string }>().code).toBe('INVALID_REQUEST')
+
+    const invalidSel = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: { html: '<div>hi</div>', selector: 'div[' },
+    })
+    expect(invalidSel.statusCode).toBe(400)
+    expect(invalidSel.json<{ code: string; message: string }>().code).toBe('INVALID_REQUEST')
+    expect(invalidSel.json<{ message: string }>().message).not.toContain('querySelector')
   })
 
   it('supports mode auto, mobile preset, QR code slot, PNG compression, and Bearer API key auth', async () => {
@@ -542,6 +617,476 @@ describe('HTTP API and Playwright rendering E2E', () => {
       expect(okKey.statusCode).toBe(200)
     } finally {
       await authedApp.close()
+    }
+  })
+
+  it('isolates same-named inline assets across reused pages and loads Chinese asset names', async () => {
+    const makeSolidPng = async (r: number, g: number, b: number) => {
+      const buf = await sharp({
+        create: { width: 120, height: 120, channels: 4, background: { r, g, b, alpha: 1 } },
+      })
+        .png()
+        .toBuffer()
+      return `data:image/png;base64,${buf.toString('base64')}`
+    }
+
+    const countMatchingPixels = async (
+      png: Buffer,
+      predicate: (r: number, g: number, b: number) => boolean,
+    ) => {
+      const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+      let matched = 0
+      for (let i = 0; i < data.length; i += info.channels) {
+        if (predicate(data[i]!, data[i + 1]!, data[i + 2]!)) {
+          matched++
+        }
+      }
+      return matched
+    }
+
+    const orangeDataUri = await makeSolidPng(249, 115, 22)
+    const blueDataUri = await makeSolidPng(37, 99, 235)
+    const isOrange = (r: number, g: number, b: number) => r > 220 && g > 80 && g < 150 && b < 60
+    const isBlue = (r: number, g: number, b: number) => r < 70 && g > 70 && g < 140 && b > 200
+
+    const firstRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '![图](asset://same.png)',
+        template: 'plain',
+        output: { scale: 1 },
+        assets: { 'same.png': orangeDataUri },
+      },
+    })
+    expect(firstRes.statusCode).toBe(200)
+    expect(firstRes.headers['x-render-cache']).toBe('miss')
+    expect(await countMatchingPixels(firstRes.rawPayload, isOrange)).toBeGreaterThan(5000)
+    expect(await countMatchingPixels(firstRes.rawPayload, isBlue)).toBe(0)
+
+    const secondRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '![图](asset://same.png)',
+        template: 'plain',
+        output: { scale: 1 },
+        assets: { 'same.png': blueDataUri },
+      },
+    })
+    expect(secondRes.statusCode).toBe(200)
+    expect(secondRes.headers['x-render-cache']).toBe('miss')
+    expect(secondRes.rawPayload.equals(firstRes.rawPayload)).toBe(false)
+    expect(await countMatchingPixels(secondRes.rawPayload, isBlue)).toBeGreaterThan(5000)
+    expect(await countMatchingPixels(secondRes.rawPayload, isOrange)).toBe(0)
+
+    const chineseAssetRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '![中文图](asset://中文图片.png)',
+        template: 'plain',
+        output: { scale: 1 },
+        assets: { '中文图片.png': blueDataUri },
+      },
+    })
+    expect(chineseAssetRes.statusCode).toBe(200)
+    expect(await countMatchingPixels(chineseAssetRes.rawPayload, isBlue)).toBeGreaterThan(5000)
+  })
+
+  it('splits wrapped long codeblocks, long lists, and tall tables accurately by rendered layout height', async () => {
+    const wrappedLines = [
+      '// short first line',
+      ...Array.from(
+        { length: 90 },
+        (_, i) =>
+          `const wrapped_item_${i} = "${'abcdefghijklmnopqrstuvwxyz0123456789_'.repeat(5)}";`,
+      ),
+    ].join('\n')
+
+    const codeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: `## 折行长代码\n\n\`\`\`ts\n${wrappedLines}\n\`\`\``,
+        output: {
+          mode: 'paginate',
+          pageHeight: 1400,
+          maxPages: 12,
+          format: 'webp',
+          scale: 3,
+        },
+      },
+    })
+    expect(codeRes.statusCode).toBe(200)
+    const codeBody = codeRes.json<{
+      mode: string
+      pages: { height: number; format: string }[]
+    }>()
+    expect(codeBody.mode).toBe('paginate')
+    expect(codeBody.pages.length).toBeGreaterThanOrEqual(4)
+    for (const p of codeBody.pages) {
+      expect(p.format).toBe('webp')
+      expect(p.height).toBeLessThanOrEqual(16_383)
+      expect(p.height / 3).toBeLessThanOrEqual(1650)
+    }
+
+    const listMd = Array.from(
+      { length: 90 },
+      (_, i) => `${i + 1}. 列表条目第 ${i + 1} 项，用于验证超长有序列表按真实高度分页。`,
+    ).join('\n')
+    const listRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: listMd,
+        output: { mode: 'paginate', pageHeight: 900, maxPages: 10, scale: 1 },
+      },
+    })
+    expect(listRes.statusCode).toBe(200)
+    const listBody = listRes.json<{ pages: { height: number }[] }>()
+    expect(listBody.pages.length).toBeGreaterThanOrEqual(3)
+    for (const p of listBody.pages) {
+      expect(p.height).toBeLessThanOrEqual(1150)
+    }
+
+    const tableMd = [
+      '| 编号 | 名称 | 说明 |',
+      '| --- | --- | --- |',
+      ...Array.from({ length: 70 }, (_, i) => `| ${i + 1} | 项目 ${i + 1} | 这是第 ${i + 1} 行测试表格数据 |`),
+    ].join('\n')
+    const tableRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: tableMd,
+        output: { mode: 'paginate', pageHeight: 900, maxPages: 10, scale: 1 },
+      },
+    })
+    expect(tableRes.statusCode).toBe(200)
+    const tableBody = tableRes.json<{ pages: { height: number }[] }>()
+    expect(tableBody.pages.length).toBeGreaterThanOrEqual(3)
+    for (const p of tableBody.pages) {
+      expect(p.height).toBeLessThanOrEqual(1150)
+    }
+  })
+
+  it('restores source fallback for invalid or empty ECharts options instead of leaving a blank box', async () => {
+    const validChartRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '```echarts\n{"xAxis":{"type":"category","data":["A","B"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[10,20]}]}\n```',
+        template: 'plain',
+        output: { scale: 1 },
+      },
+    })
+    const badTypeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '```echarts\n{"series":[{"type":"nonexistent_series_type","data":[1,2]}]}\n```',
+        template: 'plain',
+        output: { scale: 1 },
+      },
+    })
+    const emptyObjRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '```echarts\n{}\n```',
+        template: 'plain',
+        output: { scale: 1 },
+      },
+    })
+
+    expect(validChartRes.statusCode).toBe(200)
+    expect(badTypeRes.statusCode).toBe(200)
+    expect(emptyObjRes.statusCode).toBe(200)
+
+    const validH = Number(validChartRes.headers['x-image-height'])
+    const badTypeH = Number(badTypeRes.headers['x-image-height'])
+    const emptyObjH = Number(emptyObjRes.headers['x-image-height'])
+    expect(validH).toBeGreaterThanOrEqual(360)
+    expect(badTypeH).toBeLessThan(260)
+    expect(emptyObjH).toBeLessThan(260)
+  })
+
+  it('auto-paginates when content exceeds custom maxHeight and returns 400 for oversized Chinese QR URLs', async () => {
+    const longMd = Array.from(
+      { length: 20 },
+      (_, i) => `## 章节 ${i + 1}\n用于验证 auto 模式在自定义 maxHeight 小于 autoPaginateHeight 时自动分页。`,
+    ).join('\n\n')
+    const autoRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: longMd,
+        output: {
+          mode: 'auto',
+          maxHeight: 750,
+          autoPaginateHeight: 5000,
+          pageHeight: 750,
+          maxPages: 10,
+          scale: 1,
+        },
+      },
+    })
+    expect(autoRes.statusCode).toBe(200)
+    const autoBody = autoRes.json<{ mode: string; pages: unknown[] }>()
+    expect(autoBody.mode).toBe('paginate')
+    expect(autoBody.pages.length).toBeGreaterThanOrEqual(2)
+
+    const longChineseUrl = `https://example.com/${'汉'.repeat(800)}`
+    const bodyQrRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '# 二维码超长测试',
+        meta: { qrcode: longChineseUrl },
+      },
+    })
+    expect(bodyQrRes.statusCode).toBe(400)
+    expect(bodyQrRes.json<{ code: string }>().code).toBe('INVALID_REQUEST')
+
+    const fmQrRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: `---\nqrcode: ${longChineseUrl}\n---\n\n# Frontmatter 二维码超长测试`,
+      },
+    })
+    expect(fmQrRes.statusCode).toBe(400)
+    expect(fmQrRes.json<{ code: string }>().code).toBe('INVALID_REQUEST')
+  })
+
+  it('automatically recovers browser readiness after unexpected browser disconnect without new requests', async () => {
+    const recoveryPool = new BrowserPool(
+      {
+        concurrency: 1,
+        maxQueueSize: 4,
+        maxRendersPerPage: 10,
+        renderTimeoutMs: 15_000,
+        locale: 'zh-CN',
+        executablePath: resolveChromiumPath(),
+        networkPolicy: {
+          allowRemoteImages: false,
+          remoteImageTimeoutMs: 2000,
+          remoteImageMaxBytes: 1024 * 1024,
+          remoteImageAllowlist: [],
+        },
+      },
+      new AssetStore(),
+    )
+    try {
+      await recoveryPool.warmup()
+      expect(recoveryPool.isReady()).toBe(true)
+
+      const internal = recoveryPool as unknown as {
+        browser: { close: () => Promise<void> } | null
+      }
+      await internal.browser?.close()
+      expect(recoveryPool.isReady()).toBe(false)
+
+      const deadline = Date.now() + 8000
+      while (!recoveryPool.isReady() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      expect(recoveryPool.isReady()).toBe(true)
+
+      const title = await recoveryPool.run(
+        { width: 400, scale: 1, inlineAssets: {} },
+        async (page) => {
+          await page.setContent('<title>recovered</title><p>ok</p>')
+          return page.title()
+        },
+      )
+      expect(title).toBe('recovered')
+    } finally {
+      await recoveryPool.shutdown()
+    }
+  })
+
+  it('preserves ordered list start numbering, splits long paragraphs/blockquotes/details, and keeps emoji code lines intact', async () => {
+    const olStart1 = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '1. 第一项\n2. 第二项',
+        template: 'plain',
+        output: { scale: 1 },
+      },
+    })
+    const olStart7 = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '7. 第一项\n8. 第二项',
+        template: 'plain',
+        output: { scale: 1 },
+      },
+    })
+    expect(olStart1.statusCode).toBe(200)
+    expect(olStart7.statusCode).toBe(200)
+    expect(olStart7.rawPayload.equals(olStart1.rawPayload)).toBe(false)
+
+    const longParagraph = '这是一段没有空行的超长中文段落，用于测试分页引擎对长段落的真实排版高度拆分能力。'.repeat(70)
+    const paraRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: longParagraph,
+        output: { mode: 'paginate', pageHeight: 750, maxPages: 10, scale: 1 },
+      },
+    })
+    expect(paraRes.statusCode).toBe(200)
+    const paraBody = paraRes.json<{ pages: { height: number }[] }>()
+    expect(paraBody.pages.length).toBeGreaterThanOrEqual(3)
+    for (const p of paraBody.pages) {
+      expect(p.height).toBeLessThanOrEqual(950)
+    }
+
+    const longQuoteAndDetails = [
+      ...Array.from({ length: 16 }, (_, i) => `> 引用第 ${i + 1} 段：用于验证超长引用块能够跨页拆分而不会挤爆单页高度。`),
+      '',
+      '<details>',
+      '<summary>详细日志</summary>',
+      '',
+      ...Array.from({ length: 16 }, (_, i) => `折叠块第 ${i + 1} 段：用于验证超长折叠块也能在分页模式下正常切分。\n`),
+      '</details>',
+    ].join('\n')
+    const containerRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: longQuoteAndDetails,
+        output: { mode: 'paginate', pageHeight: 750, maxPages: 12, scale: 1 },
+      },
+    })
+    expect(containerRes.statusCode).toBe(200)
+    const containerBody = containerRes.json<{ pages: { height: number }[] }>()
+    expect(containerBody.pages.length).toBeGreaterThanOrEqual(3)
+    for (const p of containerBody.pages) {
+      expect(p.height).toBeLessThanOrEqual(950)
+    }
+
+    const emojiSingleLine = `const banner = "${'🚀🎉👨‍👩‍👧‍👦中文abc'.repeat(160)}";`
+    const emojiCodeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: `\`\`\`ts\n${emojiSingleLine}\n\`\`\``,
+        output: { mode: 'paginate', pageHeight: 700, maxPages: 10, scale: 1 },
+      },
+    })
+    expect(emojiCodeRes.statusCode).toBe(200)
+    const emojiBody = emojiCodeRes.json<{ pages: { height: number }[] }>()
+    expect(emojiBody.pages.length).toBeGreaterThanOrEqual(2)
+    for (const p of emojiBody.pages) {
+      expect(p.height).toBeLessThanOrEqual(900)
+    }
+  })
+
+  it('reports exact encoded PNG dimensions for clipped HTML, fits narrow ECharts, validates QR consistently, and exposes OpenAPI responses', async () => {
+    const clippedHtmlRes = await app.inject({
+      method: 'POST',
+      url: '/v1/html',
+      payload: {
+        html: '<div id="box" style="width:220px;height:120px;margin-top:-20px;background:#2563eb;color:#fff">clipped</div>',
+        width: 320,
+        selector: '#box',
+        output: { scale: 1 },
+      },
+    })
+    expect(clippedHtmlRes.statusCode).toBe(200)
+    const clippedMeta = await sharp(clippedHtmlRes.rawPayload).metadata()
+    expect(Number(clippedHtmlRes.headers['x-image-width'])).toBe(clippedMeta.width)
+    expect(Number(clippedHtmlRes.headers['x-image-height'])).toBe(clippedMeta.height)
+
+    const narrowChartRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '```echarts\n{"xAxis":{"type":"category","data":["A","B","C"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[10,20,30]}]}\n```',
+        template: 'plain',
+        style: { width: 320 },
+        output: { scale: 1 },
+      },
+    })
+    expect(narrowChartRes.statusCode).toBe(200)
+    const narrowMeta = await sharp(narrowChartRes.rawPayload).metadata()
+    expect(narrowMeta.width).toBe(320)
+
+    const midChineseUrl = `https://example.com/${'汉'.repeat(680)}`
+    expect(Buffer.byteLength(midChineseUrl, 'utf8')).toBeGreaterThan(2048)
+    expect(Buffer.byteLength(midChineseUrl, 'utf8')).toBeLessThan(2331)
+
+    for (const badQr of [midChineseUrl, 'not-a-valid-url']) {
+      const metaRes = await app.inject({
+        method: 'POST',
+        url: '/v1/render',
+        payload: { markdown: '# QR', meta: { qrcode: badQr } },
+      })
+      const fmRes = await app.inject({
+        method: 'POST',
+        url: '/v1/render',
+        payload: { markdown: `---\nqrcode: ${badQr}\n---\n\n# QR` },
+      })
+      expect(metaRes.statusCode).toBe(400)
+      expect(fmRes.statusCode).toBe(400)
+    }
+
+    const openapiRes = await app.inject({ method: 'GET', url: '/openapi.json' })
+    expect(openapiRes.statusCode).toBe(200)
+    const spec = openapiRes.json<{
+      paths: Record<string, { post?: { responses?: Record<string, { content?: Record<string, unknown> }> } }>
+    }>()
+    for (const path of ['/v1/render', '/v1/code', '/v1/html']) {
+      const responses = spec.paths[path]?.post?.responses
+      expect(responses?.['200']?.content?.['image/png']).toBeDefined()
+      expect(responses?.['200']?.content?.['application/json']).toBeDefined()
+      expect(responses?.['400']).toBeDefined()
+      expect(responses?.['422']).toBeDefined()
+    }
+  })
+
+  it('enforces renderTimeoutMs across queued waiting time in BrowserPool', async () => {
+    const tightPool = new BrowserPool(
+      {
+        concurrency: 1,
+        maxQueueSize: 4,
+        maxRendersPerPage: 10,
+        renderTimeoutMs: 400,
+        locale: 'zh-CN',
+        executablePath: resolveChromiumPath(),
+        networkPolicy: {
+          allowRemoteImages: false,
+          remoteImageTimeoutMs: 2000,
+          remoteImageMaxBytes: 1024 * 1024,
+          remoteImageAllowlist: [],
+        },
+      },
+      new AssetStore(),
+    )
+    try {
+      await tightPool.warmup()
+      const task1 = tightPool.run({ width: 320, scale: 1, inlineAssets: {} }, async () => {
+        await new Promise((r) => setTimeout(r, 320))
+        return 'ok1'
+      })
+      const task2 = tightPool.run({ width: 320, scale: 1, inlineAssets: {} }, async () => {
+        await new Promise((r) => setTimeout(r, 250))
+        return 'ok2'
+      })
+
+      const [r1, r2] = await Promise.allSettled([task1, task2])
+      expect(r1.status).toBe('fulfilled')
+      expect(r2.status).toBe('rejected')
+      if (r2.status === 'rejected') {
+        expect(String(r2.reason)).toContain('超时')
+      }
+    } finally {
+      await tightPool.shutdown()
     }
   })
 })
