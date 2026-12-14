@@ -2,34 +2,31 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { gzipSync } from 'node:zlib'
+import { gunzipSync } from 'node:zlib'
 import type { FontRegistry } from './fonts.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const requireFromHere = createRequire(import.meta.url)
 
-function loadBundledGzipScript(filename: string, pkgSpec: string): StaticAsset {
+function loadBundledScript(filename: string, pkgSpec: string): StaticAsset {
   const bundledGz = join(HERE, 'assets', `${filename}.gz`)
   if (existsSync(bundledGz)) {
     return {
-      body: readFileSync(bundledGz),
+      body: gunzipSync(readFileSync(bundledGz)),
       contentType: 'application/javascript; charset=utf-8',
-      contentEncoding: 'gzip',
     }
   }
   const bundledPlain = join(HERE, 'assets', filename)
   const filePath = existsSync(bundledPlain) ? bundledPlain : requireFromHere.resolve(pkgSpec)
   return {
-    body: gzipSync(readFileSync(filePath), { level: 6 }),
+    body: readFileSync(filePath),
     contentType: 'application/javascript; charset=utf-8',
-    contentEncoding: 'gzip',
   }
 }
 
 export interface StaticAsset {
   body: Buffer
   contentType: string
-  contentEncoding?: 'gzip'
 }
 
 export class AssetStore {
@@ -123,13 +120,13 @@ export class AssetStore {
 
   private getMermaidJs(): StaticAsset {
     if (this.mermaidJs) return this.mermaidJs
-    this.mermaidJs = loadBundledGzipScript('mermaid.min.js', 'mermaid/dist/mermaid.min.js')
+    this.mermaidJs = loadBundledScript('mermaid.min.js', 'mermaid/dist/mermaid.min.js')
     return this.mermaidJs
   }
 
   private getEchartsJs(): StaticAsset {
     if (this.echartsJs) return this.echartsJs
-    this.echartsJs = loadBundledGzipScript('echarts.min.js', 'echarts/dist/echarts.min.js')
+    this.echartsJs = loadBundledScript('echarts.min.js', 'echarts/dist/echarts.min.js')
     return this.echartsJs
   }
 }

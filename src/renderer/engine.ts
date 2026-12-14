@@ -273,6 +273,7 @@ async function captureClipPng(
   return page.screenshot({
     type: 'png',
     omitBackground,
+    fullPage: true,
     clip: {
       x: Math.max(0, rect.x),
       y: Math.max(0, rect.y),

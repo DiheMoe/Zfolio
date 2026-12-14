@@ -302,16 +302,10 @@ export function createRouteHandler(
         await route.fulfill({ status: 404, body: '' })
         return
       }
-      const headers: Record<string, string> = {
-        'Cache-Control': 'public, max-age=31536000, immutable',
-      }
-      if (asset.contentEncoding) {
-        headers['Content-Encoding'] = asset.contentEncoding
-      }
       await route.fulfill({
         status: 200,
         contentType: asset.contentType,
-        headers,
+        headers: { 'Cache-Control': 'public, max-age=31536000, immutable' },
         body: asset.body,
       })
       return

@@ -2,14 +2,18 @@ import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import pino from 'pino'
+import { chromium } from 'playwright-core'
+import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CodeHighlighter } from '../src/markdown/highlighter.js'
 import { MarkdownPipeline } from '../src/markdown/parser.js'
 import { AssetStore } from '../src/renderer/assets.js'
 import { RenderCache } from '../src/renderer/cache.js'
 import { RenderEngine } from '../src/renderer/engine.js'
+import { createRouteHandler } from '../src/renderer/network.js'
 import { BrowserPool } from '../src/renderer/pool.js'
 import { createHttpServer } from '../src/server/http.js'
+import { VIRTUAL_ASSET_ORIGIN } from '../src/template/composer.js'
 import { TemplateRegistry } from '../src/template/loader.js'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -141,9 +145,104 @@ describe('HTTP API and Playwright rendering E2E', () => {
 
     expect(res.statusCode).toBe(200)
     expect(res.headers['content-type']).toBe('image/png')
-    expect(Number(res.headers['x-image-width'])).toBeGreaterThan(1000)
-    expect(Number(res.headers['x-image-height'])).toBeGreaterThan(800)
+    const expectedWidth = Number(res.headers['x-image-width'])
+    const expectedHeight = Number(res.headers['x-image-height'])
+    expect(expectedWidth).toBeGreaterThan(1000)
+    expect(expectedHeight).toBeGreaterThan(800)
     expect(res.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+    const meta = await sharp(res.rawPayload).metadata()
+    expect(meta.width).toBe(expectedWidth)
+    expect(meta.height).toBe(expectedHeight)
+  })
+
+  it('executes mermaid and echarts scripts cleanly via route handler and hydrates SVG diagrams', async () => {
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: resolveChromiumPath(),
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    })
+    try {
+      const context = await browser.newContext()
+      await context.route(
+        '**/*',
+        createRouteHandler(assets, { current: {} }, {
+          allowRemoteImages: false,
+          remoteImageTimeoutMs: 3000,
+          remoteImageMaxBytes: 1024 * 1024,
+          remoteImageAllowlist: [],
+        }),
+      )
+      const page = await context.newPage()
+      const pageErrors: string[] = []
+      page.on('pageerror', (err) => pageErrors.push(err.message))
+
+      await page.setContent(
+        `<!doctype html><html><body>
+          <div id="m"></div>
+          <div id="e" style="width:400px;height:240px"></div>
+          <script src="${VIRTUAL_ASSET_ORIGIN}/mermaid/mermaid.min.js"></script>
+          <script src="${VIRTUAL_ASSET_ORIGIN}/echarts/echarts.min.js"></script>
+        </body></html>`,
+        { waitUntil: 'load' },
+      )
+
+      const hydrated = await page.evaluate(async () => {
+        const g = globalThis as unknown as {
+          mermaid?: {
+            initialize: (cfg: Record<string, unknown>) => void
+            render: (id: string, src: string) => Promise<{ svg: string }>
+          }
+          echarts?: {
+            init: (
+              el: HTMLElement,
+              theme?: string,
+              opts?: { renderer: 'svg'; width: number; height: number },
+            ) => { setOption: (opt: Record<string, unknown>) => void }
+          }
+        }
+        if (!g.mermaid || !g.echarts) {
+          return {
+            hasMermaid: Boolean(g.mermaid),
+            hasEcharts: Boolean(g.echarts),
+            mermaidSvg: false,
+            echartsSvg: false,
+          }
+        }
+        g.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
+        const out = await g.mermaid.render('test-m', 'flowchart LR\n  A-->B')
+        document.getElementById('m')!.innerHTML = out.svg
+
+        const chart = g.echarts.init(document.getElementById('e')!, undefined, {
+          renderer: 'svg',
+          width: 400,
+          height: 240,
+        })
+        chart.setOption({
+          animation: false,
+          xAxis: { type: 'category', data: ['A', 'B'] },
+          yAxis: { type: 'value' },
+          series: [{ type: 'bar', data: [10, 20] }],
+        })
+
+        return {
+          hasMermaid: true,
+          hasEcharts: true,
+          mermaidSvg: Boolean(document.querySelector('#m svg')),
+          echartsSvg: Boolean(document.querySelector('#e svg')),
+        }
+      })
+
+      expect(pageErrors).toEqual([])
+      expect(hydrated).toEqual({
+        hasMermaid: true,
+        hasEcharts: true,
+        mermaidSvg: true,
+        echartsSvg: true,
+      })
+      await context.close()
+    } finally {
+      await browser.close()
+    }
   })
 
   it('renders paginated multi-page output and respects maxPages truncation', async () => {
