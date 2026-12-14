@@ -131,6 +131,14 @@ describe('HTTP API and Playwright rendering E2E', () => {
       '```echarts',
       '{"xAxis":{"type":"category","data":["Mon","Tue","Wed"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[12,24,18]}]}',
       '```',
+      '',
+      '状态：<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="#22c55e"/></svg> 正常',
+      '',
+      '<svg viewBox="0 0 600 180">',
+      '  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient></defs>',
+      '  <rect width="600" height="180" rx="14" fill="url(#bg)"/>',
+      '  <text x="300" y="96" text-anchor="middle" fill="#ffffff" font-size="24" font-weight="700">Inline SVG OK</text>',
+      '</svg>',
     ].join('\n')
 
     const res = await app.inject({
@@ -243,6 +251,51 @@ describe('HTTP API and Playwright rendering E2E', () => {
     } finally {
       await browser.close()
     }
+  })
+
+  it('renders inline SVG blocks with viewBox aspect ratio and neutralizes embedded scripts', async () => {
+    const plainRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: '标题下方只有一段文本。',
+        output: { scale: 1 },
+      },
+    })
+    const svgRes = await app.inject({
+      method: 'POST',
+      url: '/v1/render',
+      payload: {
+        markdown: [
+          '标题下方有一张内联 SVG 与一张围栏 SVG：',
+          '',
+          '<svg viewBox="0 0 600 300" onload="document.getElementById(\'zf-root\').style.height=\'5000px\'">',
+          '  <script>document.getElementById("zf-root").style.height = "5000px"</script>',
+          '  <rect width="600" height="300" rx="16" fill="#1d4ed8"/>',
+          '  <text x="300" y="160" text-anchor="middle" fill="#ffffff" font-size="28">SVG</text>',
+          '</svg>',
+          '',
+          '```svg',
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<svg viewBox="0 0 600 200">',
+          '  <rect width="600" height="200" rx="12" fill="#0f766e"/>',
+          '  <text x="300" y="110" text-anchor="middle" fill="#ffffff" font-size="24">Fenced SVG</text>',
+          '</svg>',
+          '```',
+        ].join('\n'),
+        output: { scale: 1 },
+      },
+    })
+
+    expect(plainRes.statusCode).toBe(200)
+    expect(svgRes.statusCode).toBe(200)
+    const plainHeight = Number(plainRes.headers['x-image-height'])
+    const svgHeight = Number(svgRes.headers['x-image-height'])
+    expect(svgHeight).toBeGreaterThan(plainHeight + 400)
+    expect(svgHeight).toBeLessThan(2000)
+    expect(svgRes.rawPayload.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+    const svgMeta = await sharp(svgRes.rawPayload).metadata()
+    expect(svgMeta.height).toBe(svgHeight)
   })
 
   it('renders paginated multi-page output and respects maxPages truncation', async () => {

@@ -231,6 +231,30 @@ html, body {
   max-width: 100%;
   height: auto;
 }
+.zf-svg {
+  margin: 0 0 1em;
+  text-align: center;
+}
+.zf-svg > svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+.zf-svg-inline {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.15em;
+}
+.zf-svg-inline > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.zf-svg-inline > svg:not([width]) {
+  width: 1.1em;
+  height: 1.1em;
+}
 
 .zf-prose .katex-display {
   margin: 0.9em 0;

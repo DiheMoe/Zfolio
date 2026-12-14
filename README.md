@@ -52,7 +52,7 @@ volumes:
 
 ## 说明
 
-- Markdown 支持 GFM、YAML Frontmatter、Shiki 高亮、KaTeX、Callout、Mermaid 和 ECharts；图表语法错误时回退源码，不中断渲染。
+- Markdown 支持 GFM、YAML Frontmatter、Shiki 高亮、KaTeX、Callout、SVG（内联 `<svg>` 与 `svg`/`xml`/`html` 围栏代码块，经白名单安全清洗，语法异常回退源码）、Mermaid 和 ECharts；图表语法错误时回退源码，不中断渲染。
 - `POST /v1/html` 始终禁用页面 JavaScript。
 - 外链图片经 DNS 解析后校验公网 IP，阻断内网与元数据地址，拉取失败时以占位图降级；内联图片可通过 `assets` 传入并以 `asset://<key>` 引用。
 - 单图高度超过 16000 px 返回 `422`，长内容请使用 `output.mode: "paginate"` 或 `"auto"`。

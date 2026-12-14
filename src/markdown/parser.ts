@@ -12,6 +12,7 @@ import type { MarkdownFeatures } from '../domain/types.js'
 import { calloutPlugin } from './callout.js'
 import { cjkStrongPlugin } from './cjk-emphasis.js'
 import type { CodeHighlighter } from './highlighter.js'
+import { extractStandaloneSvg, inlineSvgPlugin, sanitizeSvg } from './svg.js'
 
 export const MERMAID_CLASS = 'zf-mermaid'
 export const ECHARTS_CLASS = 'zf-echarts'
@@ -27,9 +28,10 @@ function normalizeLang(info: string): string {
   return token.toLowerCase()
 }
 
-interface RenderEnv {
+export interface RenderEnv {
   features: MarkdownFeatures
   assetKeys: Set<string>
+  svgCount: number
 }
 
 export class MarkdownPipeline {
@@ -55,6 +57,7 @@ export class MarkdownPipeline {
     const env: RenderEnv = {
       features: { math: false, mermaid: false, echarts: false },
       assetKeys: new Set(Object.keys(assets)),
+      svgCount: 0,
     }
     const html = md.render(markdown, env)
     if (html.includes('class="katex')) {
@@ -119,6 +122,20 @@ export class MarkdownPipeline {
         return `<figure class="zf-diagram"><pre class="${ECHARTS_CLASS}">${escapeHtml(token?.content ?? '')}</pre></figure>\n`
       }
 
+      if (lang === 'svg' || lang === 'xml' || lang === 'html') {
+        const extracted = extractStandaloneSvg(token?.content ?? '')
+        if (extracted) {
+          const seq = renderEnv ? renderEnv.svgCount++ : 0
+          const sanitized = sanitizeSvg(extracted, {
+            idPrefix: `zf-svg-${seq}-`,
+            assetKeys: renderEnv?.assetKeys,
+          })
+          if (sanitized) {
+            return `<figure class="zf-svg">${sanitized}</figure>\n`
+          }
+        }
+      }
+
       const rendered = shikiFence
         ? shikiFence.call(self, tokens, idx, options, env, self)
         : self.renderToken(tokens, idx, options)
@@ -150,6 +167,7 @@ export class MarkdownPipeline {
 
     md.use(katex, { mhchem: true })
     md.use(cjkStrongPlugin)
+    md.use(inlineSvgPlugin)
     md.use(calloutPlugin)
     md.use(footnote as unknown as PluginSimple)
     md.use(taskLists, { enabled: false, label: false })
