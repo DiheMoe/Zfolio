@@ -4,9 +4,9 @@ import type { TokenizedCode } from '../markdown/highlighter.js'
 import { resolveBackdrop, type CodeSnapSpec, type WindowStyle } from './presets.js'
 
 const DEFAULT_MONO_FONT =
-  '"JetBrains Mono", "Fira Code", "LXGW WenKai Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace'
+  '"JetBrains Mono", "Fira Code", "LXGW WenKai Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace'
 const DEFAULT_UI_FONT =
-  '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif'
+  '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
 
 function isDarkHex(hex: string): boolean {
   const cleaned = hex.replace('#', '')

@@ -11,11 +11,11 @@ import { BASE_CSS } from './base-css.js'
 export const VIRTUAL_ASSET_ORIGIN = 'https://zfolio.local/assets'
 
 const DEFAULT_FONT_SANS =
-  '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "LXGW WenKai", sans-serif'
+  '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "LXGW WenKai", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
 const DEFAULT_FONT_SERIF =
-  '"Source Serif 4", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, "Times New Roman", serif'
+  '"Source Serif 4", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, "Times New Roman", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", serif'
 const DEFAULT_FONT_MONO =
-  '"JetBrains Mono", "LXGW WenKai Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace'
+  '"JetBrains Mono", "LXGW WenKai Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace'
 
 function safeCssValue(value: string): string {
   return value.replace(/[;{}<>]/g, '')
