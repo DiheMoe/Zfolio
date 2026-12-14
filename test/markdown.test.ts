@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { extractFrontmatter } from '../src/markdown/frontmatter.js'
 import { CodeHighlighter } from '../src/markdown/highlighter.js'
 import { INLINE_ASSET_ORIGIN, MarkdownPipeline } from '../src/markdown/parser.js'
+import { AssetStore } from '../src/renderer/assets.js'
 
 describe('frontmatter extraction', () => {
   it('extracts template, palette, and meta fields while stripping frontmatter', () => {
@@ -75,11 +76,21 @@ describe('markdown pipeline', () => {
     expect(parsed.features).toEqual({ math: true, mermaid: true, echarts: true })
   })
 
-  it('parses CJK strong delimiters adjacent to Chinese punctuation without affecting inline code', async () => {
-    const md = '需要区分**「份额占比下降」**与**「业务衰退」**，代码 `**「保留原样」**` 不受影响。'
+  it('parses CJK strong, em, strikethrough, and mark delimiters adjacent to Chinese punctuation and inside links', async () => {
+    const md = [
+      '需要区分**「份额占比下降」**与*「斜体强调」*与~~「旧方案」~~与==「核心结论」==，代码 `**「保留原样」**` 不受影响。',
+      '链接内：[**「报告」**](https://example.com) / [*「斜体」*](https://example.com) / [~~「旧」~~](https://example.com) / [==「重」==](https://example.com)',
+    ].join('\n\n')
     const parsed = await pipeline.render(md, 'github-light', {})
-    expect(parsed.html).toContain('<strong>「份额占比下降」</strong>与<strong>「业务衰退」</strong>')
+    expect(parsed.html).toContain('<strong>「份额占比下降」</strong>')
+    expect(parsed.html).toContain('<em>「斜体强调」</em>')
+    expect(parsed.html).toContain('<s>「旧方案」</s>')
+    expect(parsed.html).toContain('<mark>「核心结论」</mark>')
     expect(parsed.html).toContain('<code>**「保留原样」**</code>')
+    expect(parsed.html).toContain('<a href="https://example.com"><strong>「报告」</strong></a>')
+    expect(parsed.html).toContain('<a href="https://example.com"><em>「斜体」</em></a>')
+    expect(parsed.html).toContain('<a href="https://example.com"><s>「旧」</s></a>')
+    expect(parsed.html).toContain('<a href="https://example.com"><mark>「重」</mark></a>')
   })
 
   it('renders block and inline SVG with isolated IDs/styles while keeping code spans escaped', async () => {
@@ -187,5 +198,154 @@ describe('markdown pipeline', () => {
     expect(parsed.html).toContain('<span class="zf-codeblock-lang">svg</span>')
     expect(parsed.html).toContain('<span class="zf-codeblock-lang">xml</span>')
     expect(parsed.html).toContain('<span class="zf-codeblock-lang">html</span>')
+  })
+
+  it('allows attribute-free safe inline HTML formatting tags while escaping unsafe tags and attributes', async () => {
+    const md = [
+      '<kbd>Ctrl</kbd>+<kbd>C</kbd>、x<sup>2</sup>、H<sub>2</sub>O、第一行<br/>第二行、<u>下划线</u>、<mark>高亮</mark>',
+      '代码 `<kbd>Ctrl</kbd>`、恶意 <kbd onclick="alert(1)">X</kbd>、<img src=x onerror=alert(1)>',
+    ].join('\n\n')
+
+    const parsed = await pipeline.render(md, 'github-light', {})
+    expect(parsed.html).toContain('<kbd>Ctrl</kbd>+<kbd>C</kbd>')
+    expect(parsed.html).toContain('x<sup>2</sup>')
+    expect(parsed.html).toContain('H<sub>2</sub>O')
+    expect(parsed.html).toContain('第一行<br>第二行')
+    expect(parsed.html).toContain('<u>下划线</u>')
+    expect(parsed.html).toContain('<mark>高亮</mark>')
+    expect(parsed.html).toContain('<code>&lt;kbd&gt;Ctrl&lt;/kbd&gt;</code>')
+    expect(parsed.html).toContain('&lt;kbd onclick=&quot;alert(1)&quot;&gt;')
+    expect(parsed.html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+  })
+
+  it('preserves all KaTeX @font-face declarations and base .katex rule when trimming CSS', () => {
+    const store = new AssetStore()
+    const css = store.resolve('/assets/katex/katex.min.css')?.body.toString('utf8') ?? ''
+    const fontFaces = css.match(/@font-face/g) ?? []
+    expect(fontFaces).toHaveLength(20)
+    expect(css).toContain('.katex{font:')
+    expect(css).not.toContain('.ttf')
+    expect(css).not.toContain('.woff)')
+  })
+
+  it('supports LaTeX bracket math delimiters, math fences, details blocks, callout aliases, and on-demand Shiki languages', async () => {
+    const md = [
+      '行内公式 \\(a^2 + b^2 = c^2\\) 与代码 `\\[keep\\]`。',
+      '',
+      '\\[',
+      '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}',
+      '\\]',
+      '',
+      '```math',
+      'E = mc^2',
+      '```',
+      '',
+      '> [!INFO]',
+      '> Obsidian 风格信息块。',
+      '',
+      '> [!DANGER] 高危操作',
+      '> 删除前请先备份。',
+      '',
+      '<details>',
+      '<summary>展开 **详细说明**</summary>',
+      '',
+      '- 第一项',
+      '- 第二项',
+      '</details>',
+      '',
+      '```lua',
+      'local function greet(name)',
+      '  return "hi " .. name',
+      'end',
+      '```',
+    ].join('\n')
+
+    const parsed = await pipeline.render(md, 'github-light', {})
+    expect(parsed.features.math).toBe(true)
+    expect(parsed.html).toContain('class="katex-display"')
+    expect(parsed.html).toContain('<code>\\[keep\\]</code>')
+    expect(parsed.html).toContain('zf-callout--note')
+    expect(parsed.html).toContain('<span>信息</span>')
+    expect(parsed.html).toContain('zf-callout--caution')
+    expect(parsed.html).toContain('<span>高危操作</span>')
+    expect(parsed.html).toContain('<details open class="zf-details">')
+    expect(parsed.html).toContain('<summary class="zf-details-summary">展开 <strong>详细说明</strong></summary>')
+    expect(parsed.html).toContain('<li>第一项</li>')
+    expect(parsed.html).toContain('<span class="zf-codeblock-lang">lua</span>')
+    expect(parsed.html).toContain('color:#')
+  })
+
+  it('highlights dynamically loaded Shiki languages even after pipeline warmup', async () => {
+    await pipeline.warmup(['github-light'])
+    for (const [lang, snippet] of [
+      ['zig', 'const std = @import("std");\npub fn main() void {}'],
+      ['haskell', 'main :: IO ()\nmain = putStrLn "hi"'],
+      ['julia', 'function add(a, b)\n  return a + b\nend'],
+    ] as const) {
+      const parsed = await pipeline.render(`\`\`\`${lang}\n${snippet}\n\`\`\``, 'github-light', {})
+      expect(parsed.html, `expected ${lang} to be syntax-highlighted`).toContain('style="color:')
+      expect(parsed.html).toContain(`language-${lang}`)
+    }
+  })
+
+  it('parses large multi-line inline SVG in linear time', async () => {
+    const rects = Array.from(
+      { length: 1500 },
+      (_, i) => `  <rect x="${i % 50}" y="${Math.floor(i / 50)}" width="1" height="1"/>`,
+    )
+    const md = ['<svg viewBox="0 0 100 100">', ...rects, '</svg>'].join('\n')
+    const started = performance.now()
+    const parsed = await pipeline.render(md, 'github-light', {})
+    const elapsedMs = performance.now() - started
+
+    expect(parsed.html).toContain('<figure class="zf-svg"><svg')
+    expect(elapsedMs).toBeLessThan(80)
+  })
+
+  it('highlights dynamically loaded Shiki languages inside blockquotes and lists on first render', async () => {
+    const isolatedHl = new CodeHighlighter()
+    const isolatedPipeline = new MarkdownPipeline(isolatedHl)
+    try {
+      await isolatedPipeline.warmup(['github-light'])
+      const md = [
+        '> ```nim',
+        '> proc greet(name: string): string =',
+        '>   result = "hi " & name',
+        '> ```',
+        '',
+        '- 列表中的代码：',
+        '',
+        '  ```elixir',
+        '  defmodule Demo do',
+        '    def run(x), do: x + 1',
+        '  end',
+        '  ```',
+      ].join('\n')
+
+      const parsed = await isolatedPipeline.render(md, 'github-light', {})
+      expect(parsed.html).toContain('language-nim')
+      expect(parsed.html).toContain('language-elixir')
+      expect(parsed.html).toContain('style="color:')
+    } finally {
+      isolatedHl.dispose()
+    }
+  })
+
+  it('resolves Chinese inline asset keys and scopes URLs per render', async () => {
+    const md = [
+      '![中文插图](asset://中文图.png)',
+      '',
+      '<svg viewBox="0 0 40 40"><image href="asset://中文图.png" width="40" height="40"/></svg>',
+    ].join('\n')
+
+    const parsed = await pipeline.render(
+      md,
+      'github-light',
+      { '中文图.png': 'data:image/png;base64,AA==' },
+      'scope-123',
+    )
+    const expectedUrl = 'https://zfolio.local/inline/scope-123/%E4%B8%AD%E6%96%87%E5%9B%BE.png'
+    expect(parsed.html).toContain(`src="${expectedUrl}"`)
+    expect(parsed.html).toContain(`href="${expectedUrl}"`)
   })
 })

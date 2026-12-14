@@ -61,8 +61,6 @@ export interface TokenizedCode {
 export class CodeHighlighter {
   private instance: Highlighter | null = null
   private pending: Promise<Highlighter> | null = null
-  private loadedThemes = new Set<string>()
-  private loadedLangs = new Set<string>()
 
   async get(): Promise<Highlighter> {
     if (this.instance) return this.instance
@@ -80,8 +78,6 @@ export class CodeHighlighter {
       langs: [...PRELOADED_LANGS],
     })
       .then((hl) => {
-        for (const t of themes) this.loadedThemes.add(t)
-        for (const l of PRELOADED_LANGS) this.loadedLangs.add(l)
         this.instance = hl
         this.pending = null
         return hl
@@ -96,12 +92,11 @@ export class CodeHighlighter {
 
   async ensureTheme(theme: string): Promise<void> {
     const hl = await this.get()
-    if (this.loadedThemes.has(theme)) return
+    if (hl.getLoadedThemes().includes(theme)) return
     if (!(theme in bundledThemes)) {
       throw invalidRequest(`不支持的代码高亮主题：${theme}`)
     }
     await hl.loadTheme(theme as BundledTheme)
-    this.loadedThemes.add(theme)
   }
 
   async ensureLang(lang: string): Promise<string> {
@@ -110,14 +105,11 @@ export class CodeHighlighter {
       return 'plaintext'
     }
     const hl = await this.get()
-    if (this.loadedLangs.has(normalized)) return normalized
+    if (hl.getLoadedLanguages().includes(normalized)) return normalized
     if (normalized in bundledLanguages) {
       await hl.loadLanguage(normalized as BundledLanguage)
-      this.loadedLangs.add(normalized)
       return normalized
     }
-    const loaded = hl.getLoadedLanguages()
-    if (loaded.includes(normalized)) return normalized
     return 'plaintext'
   }
 
@@ -141,7 +133,5 @@ export class CodeHighlighter {
     this.instance?.dispose()
     this.instance = null
     this.pending = null
-    this.loadedThemes.clear()
-    this.loadedLangs.clear()
   }
 }

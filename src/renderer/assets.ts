@@ -88,9 +88,9 @@ export class AssetStore {
     this.katexFontsDir = join(dirname(cssPath), 'fonts')
     const raw = readFileSync(cssPath, 'utf8')
     // 仅保留 woff2 字体源，避免 Chromium 请求不存在的 ttf/woff 变体。
-    const trimmed = raw.replace(/src:\s*([^;]+);/g, (full, srcs: string) => {
+    const trimmed = raw.replace(/src:\s*([^;}]+)([;}])/g, (full, srcs: string, end: string) => {
       const match = /url\(["']?([^)"'\s]+\.woff2)["']?\)/.exec(srcs)
-      return match?.[1] ? `src: url("${match[1]}") format("woff2");` : full
+      return match?.[1] ? `src:url("${match[1]}") format("woff2")${end}` : full
     })
     this.katexCss = {
       body: Buffer.from(trimmed, 'utf8'),

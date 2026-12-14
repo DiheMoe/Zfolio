@@ -6,22 +6,14 @@ import { defineConfig } from 'tsup'
 
 const requireFromHere = createRequire(import.meta.url)
 
-const BUNDLED_DEPS = [
-  '@fastify/swagger',
-  '@mdit/plugin-katex',
-  'fastify',
-  'fastify-type-provider-zod',
-  'katex',
-  'markdown-it',
-  'markdown-it-footnote',
-  'markdown-it-mark',
-  'markdown-it-sub',
-  'markdown-it-sup',
-  'markdown-it-task-lists',
-  'qrcode',
-  'yaml',
-  'zod',
-]
+const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+  dependencies?: Record<string, string>
+}
+const EXTERNAL_DEPS = Object.keys(pkg.dependencies ?? {})
+const ESCAPED_EXTERNALS = EXTERNAL_DEPS.map((name) =>
+  name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+).join('|')
+const AUTO_BUNDLE_RE = new RegExp(`^(?!(?:node:|${ESCAPED_EXTERNALS})(?:/|$))`)
 
 export default defineConfig({
   entry: ['src/main.ts'],
@@ -33,7 +25,8 @@ export default defineConfig({
   sourcemap: false,
   splitting: false,
   dts: false,
-  noExternal: BUNDLED_DEPS,
+  external: EXTERNAL_DEPS,
+  noExternal: [AUTO_BUNDLE_RE],
   esbuildPlugins: [
     {
       name: 'bundle-katex-mhchem',
@@ -69,9 +62,9 @@ export default defineConfig({
 
     const katexCssPath = requireFromHere.resolve('katex/dist/katex.min.css')
     const rawCss = readFileSync(katexCssPath, 'utf8')
-    const trimmedCss = rawCss.replace(/src:\s*([^;]+);/g, (full, srcs: string) => {
+    const trimmedCss = rawCss.replace(/src:\s*([^;}]+)([;}])/g, (full, srcs: string, end: string) => {
       const match = /url\(["']?([^)"'\s]+\.woff2)["']?\)/.exec(srcs)
-      return match?.[1] ? `src: url("${match[1]}") format("woff2");` : full
+      return match?.[1] ? `src:url("${match[1]}") format("woff2")${end}` : full
     })
     writeFileSync(join(katexDir, 'katex.min.css'), trimmedCss, 'utf8')
 

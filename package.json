@@ -19,7 +19,6 @@
   },
   "dependencies": {
     "@fastify/swagger-ui": "^5.2.6",
-    "@shikijs/markdown-it": "^1.22.0",
     "pino": "^9.6.0",
     "playwright-core": "^1.50.0",
     "sharp": "^0.33.5",

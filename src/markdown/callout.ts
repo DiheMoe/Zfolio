@@ -37,7 +37,22 @@ const CALLOUTS: Record<CalloutKind, CalloutConfig> = {
   },
 }
 
-const CALLOUT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+([^\n]+))?(?:\n|$)/i
+const CALLOUT_ALIASES: Record<string, { kind: CalloutKind; label: string }> = {
+  note: { kind: 'note', label: '说明' },
+  info: { kind: 'note', label: '信息' },
+  abstract: { kind: 'note', label: '摘要' },
+  summary: { kind: 'note', label: '摘要' },
+  tip: { kind: 'tip', label: '提示' },
+  success: { kind: 'tip', label: '成功' },
+  important: { kind: 'important', label: '重点' },
+  warning: { kind: 'warning', label: '警告' },
+  caution: { kind: 'caution', label: '注意' },
+  danger: { kind: 'caution', label: '危险' },
+  error: { kind: 'caution', label: '错误' },
+}
+
+const CALLOUT_HEADER_RE =
+  /^\[!(NOTE|INFO|ABSTRACT|SUMMARY|TIP|SUCCESS|IMPORTANT|WARNING|CAUTION|DANGER|ERROR)\](?:[ \t]+([^\n]+))?(?:\n|$)/i
 
 function findClosingBlockquote(tokens: Token[], openIndex: number): number {
   let depth = 0
@@ -77,9 +92,11 @@ export function calloutPlugin(md: MarkdownIt): void {
       const closeIdx = findClosingBlockquote(tokens, i)
       if (closeIdx === -1) continue
 
-      const kind = match[1].toLowerCase() as CalloutKind
+      const rawKind = match[1].toLowerCase()
+      const resolved = CALLOUT_ALIASES[rawKind]!
+      const kind = resolved.kind
       const config = CALLOUTS[kind]
-      const title = match[2]?.trim() || config.label
+      const title = match[2]?.trim() || resolved.label
       const remaining = inline.content.slice(match[0].length)
 
       open.type = 'zf_callout_open'
