@@ -7,6 +7,7 @@ import {
   WIDTH_PRESETS,
   type RenderSpec,
 } from '../domain/types.js'
+import { validateQrUrl } from '../domain/validation.js'
 import type { HtmlRenderSpec } from '../html/composer.js'
 
 const MAX_MARKDOWN_LENGTH = 500_000
@@ -15,9 +16,19 @@ const MAX_CODE_LENGTH = 200_000
 const MAX_CUSTOM_CSS_LENGTH = 50_000
 const MAX_ASSETS_COUNT = 20
 
+const MAX_LINE_NUMBER = 100_000
+
 const LineRangeItemSchema = z.union([
-  z.number().int().min(1).max(100_000),
-  z.string().regex(/^\d+(?:-\d+)?$/, '行号格式应为单个数字或 "起-止" 区间，例如 "3-5"'),
+  z.number().int().min(1).max(MAX_LINE_NUMBER),
+  z
+    .string()
+    .regex(/^\d{1,6}(?:-\d{1,6})?$/, '行号格式应为单个数字或 "起-止" 区间，例如 "3-5"')
+    .refine((val) => {
+      const [startStr, endStr] = val.split('-')
+      const start = Number.parseInt(startStr!, 10)
+      const end = endStr ? Number.parseInt(endStr, 10) : start
+      return start >= 1 && start <= MAX_LINE_NUMBER && end >= start && end <= MAX_LINE_NUMBER
+    }, `行号必须在 1 到 ${MAX_LINE_NUMBER} 之间且起始行不能大于结束行`),
 ])
 
 function expandLineRanges(items: readonly (number | string)[]): number[] {
@@ -30,8 +41,7 @@ function expandLineRanges(items: readonly (number | string)[]): number[] {
     const [startStr, endStr] = item.split('-')
     const start = Number.parseInt(startStr!, 10)
     const end = endStr ? Number.parseInt(endStr, 10) : start
-    if (end < start) continue
-    const cappedEnd = Math.min(end, start + 500)
+    const cappedEnd = Math.min(end, start + 500, MAX_LINE_NUMBER)
     for (let n = start; n <= cappedEnd; n++) {
       result.add(n)
     }
@@ -39,10 +49,17 @@ function expandLineRanges(items: readonly (number | string)[]): number[] {
   return [...result].sort((a, b) => a - b)
 }
 
+const QrUrlSchema = z.string().superRefine((val, ctx) => {
+  const err = validateQrUrl(val)
+  if (err) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: err })
+  }
+})
+
 const QrCodeSchema = z.union([
-  z.string().url('qrcode 必须是合法 URL').max(2048),
+  QrUrlSchema,
   z.object({
-    url: z.string().url('qrcode.url 必须是合法 URL').max(2048),
+    url: QrUrlSchema,
     label: z.string().max(80).optional(),
   }),
 ])

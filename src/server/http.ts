@@ -9,7 +9,6 @@ import fastifySwagger from '@fastify/swagger'
 import fastifySwaggerUi from '@fastify/swagger-ui'
 import {
   hasZodFastifySchemaValidationErrors,
-  jsonSchemaTransform,
   serializerCompiler,
   validatorCompiler,
   type ZodTypeProvider,
@@ -21,6 +20,7 @@ import { listPalettes } from '../domain/palettes.js'
 import type { ImageFormat, RenderOutcome } from '../domain/types.js'
 import type { RenderEngine } from '../renderer/engine.js'
 import type { TemplateRegistry } from '../template/loader.js'
+import { buildSwaggerOptions } from './openapi.js'
 import {
   CodePresetsResponseSchema,
   CodeSnapRequestSchema,
@@ -106,22 +106,7 @@ export async function createHttpServer(deps: HttpServerDeps): Promise<FastifyIns
   app.setValidatorCompiler(validatorCompiler)
   app.setSerializerCompiler(serializerCompiler)
 
-  await app.register(fastifySwagger, {
-    openapi: {
-      info: {
-        title: 'Zfolio API',
-        description: '面向 IM 与第三方应用的可定制 Markdown 转图片渲染服务',
-        version: deps.version,
-      },
-      tags: [
-        { name: 'Render', description: 'Markdown 图片渲染' },
-        { name: 'CodeSnap', description: 'CodeSnap 风格代码卡片渲染' },
-        { name: 'HTML', description: '自定义 HTML/CSS 卡片渲染' },
-        { name: 'Catalog', description: '模板、配色与代码预设目录' },
-      ],
-    },
-    transform: jsonSchemaTransform,
-  })
+  await app.register(fastifySwagger, buildSwaggerOptions(deps.version))
 
   if (deps.enableDocs) {
     await app.register(fastifySwaggerUi, {
