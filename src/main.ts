@@ -24,18 +24,11 @@ const OPS_HOST = '0.0.0.0'
 const OPS_PORT = 9090
 const SHUTDOWN_GRACE_MS = 3000
 
-const MAX_QUEUE_SIZE = 16
 const MAX_RENDERS_PER_PAGE = 50
-const RENDER_TIMEOUT_MS = 30_000
-const MAX_SINGLE_HEIGHT = 16_000
 const LOCALE = 'zh-CN'
 
 const REMOTE_IMAGE_TIMEOUT_MS = 5000
 const REMOTE_IMAGE_MAX_BYTES = 5 * 1024 * 1024
-
-const CACHE_MAX_ENTRIES = 32
-const CACHE_MAX_BYTES = 32 * 1024 * 1024
-const CACHE_TTL_MS = 300_000
 
 function readVersion(): string {
   try {
@@ -81,9 +74,9 @@ async function main(): Promise<void> {
   const pool = new BrowserPool(
     {
       concurrency: config.concurrency,
-      maxQueueSize: MAX_QUEUE_SIZE,
+      maxQueueSize: config.maxQueueSize,
       maxRendersPerPage: MAX_RENDERS_PER_PAGE,
-      renderTimeoutMs: RENDER_TIMEOUT_MS,
+      renderTimeoutMs: config.renderTimeoutMs,
       locale: LOCALE,
       networkPolicy: {
         allowRemoteImages: config.allowRemoteImages,
@@ -95,9 +88,9 @@ async function main(): Promise<void> {
     assets,
   )
   const cache = new RenderCache({
-    maxEntries: CACHE_MAX_ENTRIES,
-    maxBytes: CACHE_MAX_BYTES,
-    ttlMs: CACHE_TTL_MS,
+    maxEntries: config.cacheMaxEntries,
+    maxBytes: config.cacheMaxMb * 1024 * 1024,
+    ttlMs: config.cacheTtlMs,
   })
   const engine = new RenderEngine({
     templates,
@@ -107,7 +100,7 @@ async function main(): Promise<void> {
     cache,
     opts: {
       locale: LOCALE,
-      maxSingleHeight: MAX_SINGLE_HEIGHT,
+      maxSingleHeight: config.maxSingleHeight,
       customFontsCss: assets.customFontsCss,
     },
   })

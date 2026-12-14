@@ -2,13 +2,14 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { renderTimeout, serviceOverloaded } from '../domain/errors.js'
 import type { AssetStore } from './assets.js'
 import {
+  createRemoteImageCache,
   createRouteHandler,
-  RemoteImageCache,
   type InlineAssetRef,
   type NetworkPolicy,
 } from './network.js'
 
 const DEFAULT_SCALE = 3
+const RECOVERY_DELAYS_MS = [200, 500, 1000, 2000, 5000] as const
 
 const LAUNCH_ARGS = [
   '--no-sandbox',
@@ -53,18 +54,21 @@ interface WorkerSlot {
 interface Waiter {
   resolve: (slot: WorkerSlot) => void
   reject: (err: Error) => void
+  timer?: ReturnType<typeof setTimeout>
 }
 
 export class BrowserPool {
   private readonly opts: BrowserPoolOptions
   private readonly assets: AssetStore
-  private readonly remoteImageCache = new RemoteImageCache()
+  private readonly remoteImageCache = createRemoteImageCache()
   private browser: Browser | null = null
   private launching: Promise<Browser> | null = null
   private readonly idleSlots: WorkerSlot[] = []
   private readonly allSlots: WorkerSlot[] = []
   private readonly waiters: Waiter[] = []
   private readonly pendingCleanups = new Set<Promise<void>>()
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private recoveryAttempt = 0
   private closing = false
 
   constructor(opts: BrowserPoolOptions, assets: AssetStore) {
@@ -102,16 +106,24 @@ export class BrowserPool {
       scale: number
       javaScriptEnabled?: boolean
       inlineAssets: Record<string, string>
+      inlineAssetScope?: string
     },
     task: (page: Page) => Promise<T>,
   ): Promise<T> {
     const jsEnabled = params.javaScriptEnabled ?? true
-    const slot = await this.acquireSlot(params.scale, jsEnabled)
+    const deadline = Date.now() + this.opts.renderTimeoutMs
+    const slot = await this.acquireSlot(params.scale, jsEnabled, this.opts.renderTimeoutMs)
     let shouldRecycle = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
     try {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        throw renderTimeout(this.opts.renderTimeoutMs)
+      }
+
       slot.inlineAssets.current = params.inlineAssets
+      slot.inlineAssets.scope = params.inlineAssetScope
       const page = await this.preparePage(
         slot,
         params.width,
@@ -120,12 +132,18 @@ export class BrowserPool {
         jsEnabled,
       )
 
+      const runBudgetMs = deadline - Date.now()
+      if (runBudgetMs <= 0) {
+        shouldRecycle = true
+        throw renderTimeout(this.opts.renderTimeoutMs)
+      }
+
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           shouldRecycle = true
           void this.disposeSlot(slot)
           reject(renderTimeout(this.opts.renderTimeoutMs))
-        }, this.opts.renderTimeoutMs)
+        }, runBudgetMs)
       })
 
       const result = await Promise.race([task(page), timeoutPromise])
@@ -140,18 +158,24 @@ export class BrowserPool {
     } finally {
       if (timer) clearTimeout(timer)
       slot.inlineAssets.current = {}
+      slot.inlineAssets.scope = undefined
       this.cleanupAndRelease(slot, shouldRecycle)
     }
   }
 
   async shutdown(): Promise<void> {
     this.closing = true
+    this.clearRecoveryTimer()
     while (this.waiters.length > 0) {
       const waiter = this.waiters.shift()
+      if (waiter?.timer) clearTimeout(waiter.timer)
       waiter?.reject(serviceOverloaded(this.opts.maxQueueSize))
     }
     if (this.pendingCleanups.size > 0) {
       await Promise.allSettled([...this.pendingCleanups])
+    }
+    if (this.launching) {
+      await this.launching.catch(() => {})
     }
     await Promise.all(this.allSlots.map((slot) => this.disposeSlot(slot)))
     const b = this.browser
@@ -159,6 +183,32 @@ export class BrowserPool {
     if (b?.isConnected()) {
       await b.close().catch(() => {})
     }
+  }
+
+  private clearRecoveryTimer(): void {
+    if (this.recoveryTimer) {
+      clearTimeout(this.recoveryTimer)
+      this.recoveryTimer = null
+    }
+  }
+
+  private scheduleRecovery(): void {
+    if (this.closing || this.browser?.isConnected() || this.launching || this.recoveryTimer) {
+      return
+    }
+    const delay =
+      RECOVERY_DELAYS_MS[Math.min(this.recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)]!
+    this.recoveryAttempt++
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null
+      if (this.closing || this.browser?.isConnected()) return
+      void this.ensureBrowser().catch(() => {
+        if (!this.closing) {
+          this.scheduleRecovery()
+        }
+      })
+    }, delay)
+    this.recoveryTimer.unref()
   }
 
   private cleanupAndRelease(slot: WorkerSlot, shouldRecycle: boolean): void {
@@ -192,8 +242,14 @@ export class BrowserPool {
         executablePath: this.opts.executablePath,
       })
       .then((b) => {
-        this.browser = b
         this.launching = null
+        if (this.closing) {
+          void b.close().catch(() => {})
+          return b
+        }
+        this.clearRecoveryTimer()
+        this.recoveryAttempt = 0
+        this.browser = b
         b.on('disconnected', () => {
           if (this.browser === b) {
             this.browser = null
@@ -201,6 +257,9 @@ export class BrowserPool {
               slot.context = null
               slot.page = null
               slot.renderCount = 0
+            }
+            if (!this.closing) {
+              this.scheduleRecovery()
             }
           }
         })
@@ -270,7 +329,11 @@ export class BrowserPool {
     }
   }
 
-  private acquireSlot(scale: number, javaScriptEnabled: boolean): Promise<WorkerSlot> {
+  private acquireSlot(
+    scale: number,
+    javaScriptEnabled: boolean,
+    timeoutMs: number,
+  ): Promise<WorkerSlot> {
     if (this.idleSlots.length > 0) {
       let idx = this.idleSlots.findIndex(
         (s) =>
@@ -293,7 +356,16 @@ export class BrowserPool {
     }
 
     return new Promise<WorkerSlot>((resolve, reject) => {
-      this.waiters.push({ resolve, reject })
+      const waiter: Waiter = { resolve, reject }
+      waiter.timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(waiter)
+        if (idx !== -1) {
+          this.waiters.splice(idx, 1)
+          reject(renderTimeout(timeoutMs))
+        }
+      }, timeoutMs)
+      waiter.timer.unref()
+      this.waiters.push(waiter)
     })
   }
 
@@ -304,6 +376,7 @@ export class BrowserPool {
     }
     const next = this.waiters.shift()
     if (next) {
+      if (next.timer) clearTimeout(next.timer)
       next.resolve(slot)
       return
     }

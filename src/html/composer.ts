@@ -1,6 +1,6 @@
 import { escapeStyleTag } from '../domain/html-escape.js'
 import type { ImageFormat } from '../domain/types.js'
-import { INLINE_ASSET_ORIGIN } from '../markdown/parser.js'
+import { buildInlineAssetPrefix, resolveAssetKey } from '../markdown/parser.js'
 
 export interface HtmlRenderSpec {
   html: string
@@ -47,13 +47,19 @@ html, body {
 
 const FULL_DOC_RE = /^\s*(?:<!doctype\s+html|<html[\s>])/i
 
-function rewriteAssetUrls(input: string, assets: Record<string, string>): string {
+function rewriteAssetUrls(
+  input: string,
+  assets: Record<string, string>,
+  inlineAssetScope?: string,
+): string {
   const keys = Object.keys(assets)
   if (keys.length === 0) return input
   const keySet = new Set(keys)
+  const prefix = buildInlineAssetPrefix(inlineAssetScope)
   return input.replace(/asset:\/\/([^\s"'()<>]+)/g, (match, rawKey: string) => {
-    if (!keySet.has(rawKey)) return match
-    return `${INLINE_ASSET_ORIGIN}${encodeURIComponent(rawKey)}`
+    const matchedKey = resolveAssetKey(rawKey, keySet)
+    if (matchedKey === null) return match
+    return `${prefix}${encodeURIComponent(matchedKey)}`
   })
 }
 
@@ -66,9 +72,12 @@ export function composeRawHtml(
   spec: HtmlRenderSpec,
   locale: string,
   customFontsCss = '',
+  inlineAssetScope?: string,
 ): ComposedHtml {
-  const html = rewriteAssetUrls(spec.html, spec.assets)
-  const css = spec.css ? escapeStyleTag(rewriteAssetUrls(spec.css, spec.assets)) : ''
+  const html = rewriteAssetUrls(spec.html, spec.assets, inlineAssetScope)
+  const css = spec.css
+    ? escapeStyleTag(rewriteAssetUrls(spec.css, spec.assets, inlineAssetScope))
+    : ''
   const bgCss = spec.transparent
     ? 'html, body { background: transparent !important; }'
     : ''

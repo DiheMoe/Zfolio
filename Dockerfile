@@ -29,7 +29,7 @@ RUN pnpm install --frozen-lockfile \
        find "$d/locales" -name '*.pak' ! -name 'en-US.pak' -delete 2>/dev/null || true; \
        rm -rf "$d/hyphen-data" "$d/ABOUT" "$d/deb.deps" "$d/rpm.deps" \
          "$d/LICENSE.headless_shell" "$d/libvk_swiftshader.so" "$d/libvulkan.so.1" \
-         "$d/vk_swiftshader_icd.json" "$d/headless_lib_strings.pak"; \
+         "$d/vk_swiftshader_icd.json"; \
      done
 
 COPY . .
