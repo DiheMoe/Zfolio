@@ -1,6 +1,6 @@
 {
   "name": "zfolio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "可高度定制的 Markdown 转图片 HTTP 渲染服务",
   "type": "module",
   "main": "dist/main.js",
