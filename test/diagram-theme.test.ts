@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Page } from 'playwright-core'
+import sharp from 'sharp'
 import type { BundledTheme } from 'shiki'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getPalette, listPalettes } from '../src/domain/palettes.js'
@@ -237,6 +238,96 @@ describe('diagram rendering', () => {
   it('leaves an explicit grid untouched', async () => {
     const margins = await withPage(chart({ ...BAR, grid: { bottom: 120 } }), 'brief', chartMargins)
     expect(margins.bottom).toBeGreaterThan(90)
+  })
+})
+
+describe('radar charts', () => {
+  const radar = {
+    indicator: ['性能', '安全', '成本', '稳定', '扩展'].map((name) => ({ name, max: 100 })),
+  }
+  const series = [{ type: 'radar', data: [{ name: 'A', value: [95, 72, 53, 88, 90] }] }]
+  const textBoxes = (option: object) =>
+    withPage(chart(option), 'brief', (page) =>
+      page.evaluate(() => {
+        const svg = document.querySelector('.zf-echarts-rendered svg')!
+        const { top, bottom } = svg.getBoundingClientRect()
+        return Object.fromEntries(
+          [...svg.querySelectorAll('text')].map((el) => {
+            const box = el.getBoundingClientRect()
+            return [el.textContent, { top: box.top - top, bottom: box.bottom - top, height: bottom - top }]
+          }),
+        )
+      }),
+    )
+
+  it('keeps the top indicator clear of the title and legend', async () => {
+    const legendOnly = await textBoxes({ legend: { data: ['A'] }, radar, series })
+    expect(legendOnly['性能']!.top).toBeGreaterThan(legendOnly['A']!.bottom)
+    expect(legendOnly['成本']!.bottom).toBeLessThanOrEqual(legendOnly['成本']!.height)
+
+    const both = await textBoxes({
+      title: { text: '标题', subtext: '副标题', left: 'center' },
+      legend: { bottom: 0 },
+      radar,
+      series,
+    })
+    expect(both['性能']!.top).toBeGreaterThan(both['副标题']!.bottom)
+    expect(both['成本']!.bottom).toBeLessThan(both['A']!.top)
+  })
+
+  it('respects an explicit position and leaves charts without a top row alone', async () => {
+    const plain = await textBoxes({ radar, series })
+    const bottomLegend = await textBoxes({ legend: { bottom: 0 }, radar, series })
+    expect(bottomLegend['性能']).toEqual(plain['性能'])
+    for (const position of [{ center: ['50%', '50%'] }, { radius: '75%' }]) {
+      const fixed = await textBoxes({ legend: {}, radar: { ...radar, ...position }, series })
+      expect(fixed['性能'], JSON.stringify(position)).toEqual(plain['性能'])
+    }
+  })
+})
+
+describe('progress and meter bars', () => {
+  for (const palette of listPalettes()) {
+    it(`keeps the fill distinct from the track in ${palette.name}`, () => {
+      const { fg, surface, accent } = palette.tokens
+      const track = mixHex(fg, surface, 0.12)
+      const fills = [palette.chartColors?.[0] ?? accent, ...['#16a34a', '#d97706', '#ef4444'].map((c) => mixHex(c, fg, 0.78))]
+      for (const fill of fills) expect(contrastRatio(fill, track), fill).toBeGreaterThan(3)
+    })
+  }
+
+  it('fills the whole height of the bar up to its value', async () => {
+    const source =
+      '<progress value="50" max="100"></progress>\n\n<meter value="0.5">50%</meter>\n\n<progress></progress>'
+    for (const template of ['brief', 'terminal']) {
+      const samples = await withPage(source, template, async (page) => {
+        const out: string[][] = []
+        for (const bar of await page.locator('progress, meter').all()) {
+          const { data, info } = await sharp(await bar.screenshot())
+            .removeAlpha()
+            .raw()
+            .toBuffer({ resolveWithObject: true })
+          out.push(
+            [
+              [0.3, 0.3],
+              [0.3, 0.7],
+              [0.7, 0.3],
+              [0.7, 0.7],
+            ].map(([x, y]) => {
+              const at = (Math.floor(info.height * y!) * info.width + Math.floor(info.width * x!)) * 3
+              return [...data.subarray(at, at + 3)].join(',')
+            }),
+          )
+        }
+        return out
+      })
+      for (const [topLeft, bottomLeft, topRight, bottomRight] of samples.slice(0, 2)) {
+        expect(topLeft).toBe(bottomLeft)
+        expect(topRight).toBe(bottomRight)
+        expect(topLeft).not.toBe(topRight)
+      }
+      expect(new Set(samples[2]).size).toBe(1)
+    }
   })
 })
 

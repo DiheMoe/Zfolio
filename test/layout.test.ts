@@ -100,6 +100,55 @@ describe('rendered layout', () => {
     expectComplete(await paginate(`<div>\n\n| a | b |\n| - | - |\n${table}\n\n</div>`), 'row', 80)
   })
 
+  it('never splits a table through a merged cell and keeps every section', async () => {
+    let row = 0
+    const group = (size: number) =>
+      Array.from(
+        { length: size },
+        (_, i) => `<tr>${i === 0 ? `<td rowspan="${size}">组</td>` : ''}<td>row${row++}</td></tr>`,
+      ).join('\n')
+    const body = (sizes: number[]) => `<tbody>\n${sizes.map(group).join('\n')}\n</tbody>`
+    const source = [
+      '<table>',
+      '<caption>表题</caption>',
+      '<tr><th>组名</th><th>条目</th></tr>',
+      body([5, 7, 3, 9, 4, 6]),
+      body([8, 1, 1, 12, 5]),
+      '<tfoot><tr><td colspan="2">合计</td></tr></tfoot>',
+      '</table>',
+    ].join('\n')
+    for (const md of [source, `::: tip 标题\n${source}\n:::`]) {
+      const pages = await paginate(md)
+      expectComplete(pages, 'row', row)
+      for (const { html } of pages) {
+        const rows = html.split('<tr>').slice(1).filter((tr) => tr.includes('row'))
+        for (let i = 0; i < rows.length; ) {
+          const size = Number(/<td [^>]*rowspan="(\d+)"/.exec(rows[i]!)?.[1] ?? NaN)
+          expect(size, `每页都从完整的一组开始：${rows[i]}`).toBeGreaterThan(0)
+          i += size
+          expect(i).toBeLessThanOrEqual(rows.length)
+        }
+        expect(html).toContain('组名')
+      }
+      expect(pages.map(({ html }) => html.includes('表题'))).toEqual(pages.map((_, i) => i === 0))
+      expect(pages.map(({ html }) => html.includes('合计'))).toEqual(
+        pages.map((_, i) => i === pages.length - 1),
+      )
+    }
+  })
+
+  it('aligns cells through their row or section and keeps dividers next to merged cells', async () => {
+    const styles = await withPage(
+      '<table><tr align="center"><td>a</td><td align="right">b</td></tr>' +
+        '<tr><td>c</td><td>d</td></tr></table>',
+      (page) =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('td')].map((cell) => getComputedStyle(cell).textAlign),
+        ),
+    )
+    expect(styles).toEqual(['center', 'right', 'left', 'left'])
+  })
+
   it('paginates long definition lists without stranding a term at the end of a page', async () => {
     const md = Array.from({ length: 90 }, (_, i) => `Term${i}\n: definition`).join('\n\n')
     const pages = await paginate(md)

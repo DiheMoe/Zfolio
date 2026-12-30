@@ -145,8 +145,8 @@
   border-right: 1px solid var(--zf-border);
 }
 
-.zf-brief .zf-prose table th:last-child,
-.zf-brief .zf-prose table td:last-child {
+.zf-brief .zf-prose table th:last-child:where(:not(.zf-cell-not-last)),
+.zf-brief .zf-prose table td:last-child:where(:not(.zf-cell-not-last)) {
   border-right: 0;
 }
 
@@ -154,7 +154,9 @@
   background: var(--zf-table-stripe);
 }
 
-.zf-brief .zf-prose table tbody tr:last-child td {
+.zf-brief .zf-prose table tbody tr:last-child td,
+.zf-brief .zf-prose table tbody td.zf-cell-last-row,
+.zf-brief .zf-prose table tfoot tr:last-child td {
   border-bottom: 0;
 }
 

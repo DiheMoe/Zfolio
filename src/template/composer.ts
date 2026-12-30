@@ -120,6 +120,8 @@ function buildTokenCss(
   const accentSoft = style.accent
     ? `color-mix(in srgb, ${accent} 13%, transparent)`
     : t.accentSoft
+  // 与图表首个系列同色：个别配色的强调色过浅，另有专门的图表色。
+  const gaugeFill = style.accent ? accent : (palette.chartColors?.[0] ?? accent)
   const bg = style.background ? safeCssValue(style.background) : t.bg
   const canvasBg = style.background ? safeCssValue(style.background) : t.canvasBg
   const fontSans = style.fontFamily ? safeCssValue(style.fontFamily) : DEFAULT_FONT_SANS
@@ -144,6 +146,7 @@ function buildTokenCss(
   --zf-border-strong: ${t.borderStrong};
   --zf-accent: ${accent};
   --zf-accent-soft: ${accentSoft};
+  --zf-gauge-fill: ${gaugeFill};
   --zf-link: ${t.link};
   --zf-code-bg: ${t.codeBg};
   --zf-code-fg: ${t.codeFg};

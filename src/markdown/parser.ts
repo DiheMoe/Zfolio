@@ -13,6 +13,7 @@ import { cjkStrongPlugin } from './cjk-emphasis.js'
 import { parseFenceMeta, renderMarkdownCodeBlock } from './code-fence.js'
 import { deflistPlugin } from './deflist.js'
 import type { CodeHighlighter } from './highlighter.js'
+import { htmlTablePlugin } from './html-table.js'
 import { safeInlineHtmlPlugin } from './inline-html.js'
 import { insPlugin } from './ins.js'
 import { latexBracketMathPlugin } from './latex-math.js'
@@ -219,6 +220,7 @@ export class MarkdownPipeline {
     md.use(insPlugin)
     md.use(inlineSvgPlugin)
     md.use(safeInlineHtmlPlugin)
+    md.use(htmlTablePlugin)
     md.use(calloutPlugin)
     md.use(deflistPlugin)
     md.use(footnote as unknown as PluginSimple)

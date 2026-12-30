@@ -1,5 +1,7 @@
 import type MarkdownIt from 'markdown-it'
 import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
+import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs'
+import { escapeHtml } from '../domain/html-escape.js'
 import {
   findContainerClose,
   lineTextEnd,
@@ -7,6 +9,7 @@ import {
   SAFE_BLOCK_TAGS,
 } from './container-scan.js'
 import { matchHtmlTag, trailingCloseTagStart } from './html-tag.js'
+import { lowerBound } from './lower-bound.js'
 
 /** 内部是块级内容的安全 HTML 容器，分页时可按子块拆分。 */
 export const HTML_BLOCK_CLASS = 'zf-html-block'
@@ -43,6 +46,13 @@ const SAFE_INLINE_TAGS = new Set([
   'rt',
   'rp',
 ])
+
+const GAUGE_TAGS = new Set(['progress', 'meter'])
+const GAUGE_ATTRIBUTES = new Set(['value', 'max', 'min', 'low', 'high', 'optimum'])
+const GAUGE_NUMBER_RE = /^-?(?:\d{1,15}(?:\.\d{1,15})?|\.\d{1,15})$/
+
+/** colspan / rowspan 的上限，超出的值按未填写处理。 */
+const MAX_TABLE_SPAN = 1000
 
 const SAFE_CSS_PROPERTIES = new Set([
   'color',
@@ -123,6 +133,10 @@ const SAFE_DISPLAY_VALUES = new Set([
 ])
 
 const SAFE_ALIGN_VALUES = new Set(['left', 'center', 'right', 'justify'])
+const TABLE_ALIGN_STYLES: Record<string, string | undefined> = {
+  center: 'margin-left: auto; margin-right: auto',
+  right: 'margin-left: auto',
+}
 const UNSAFE_CSS_VALUE_RE = /(?:@import|javascript:|vbscript:|data:|behavior|-moz-binding|\\|[<>{};])/i
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,8}|[a-z]{3,20}|(?:rgb|hsl)a?\([\d.,%\s/]+\))$/i
 
@@ -194,18 +208,34 @@ export function sanitizeSafeCssStyle(raw: string): string {
   return safeParts.join('; ')
 }
 
-function sanitizeTagAttributes(tag: string, rawAttrs: string): string | null {
+function* iterateAttributes(rawAttrs: string): Generator<[name: string, value: string]> {
   const attrRe = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  let match: RegExpExecArray | null
+  while ((match = attrRe.exec(rawAttrs)) !== null) {
+    yield [match[1]!.toLowerCase(), (match[2] ?? match[3] ?? match[4] ?? '').trim()]
+  }
+}
+
+function sanitizeGaugeAttributes(rawAttrs: string): string | null {
+  const safe = new Map<string, string>()
+  for (const [name, val] of iterateAttributes(rawAttrs)) {
+    if (name.startsWith('on')) return null
+    if (GAUGE_ATTRIBUTES.has(name) && GAUGE_NUMBER_RE.test(val)) safe.set(name, val)
+  }
+  return Array.from(safe, ([name, val]) => ` ${name}="${val}"`).join('')
+}
+
+/** 返回可直接拼入开标签的安全属性；含 on* 事件属性时返回 null，由调用方整体按原文显示。 */
+export function sanitizeTagAttributes(tag: string, rawAttrs: string): string | null {
+  const isCell = tag === 'td' || tag === 'th'
+  const spans = new Map<string, number>()
   let styleStr = ''
   let extraStyle = ''
   let titleVal = ''
   let alignVal = ''
 
-  let match: RegExpExecArray | null
-  while ((match = attrRe.exec(rawAttrs)) !== null) {
-    const name = match[1]!.toLowerCase()
+  for (const [name, val] of iterateAttributes(rawAttrs)) {
     if (name.startsWith('on')) return null
-    const val = (match[2] ?? match[3] ?? match[4] ?? '').trim()
 
     if (name === 'style') {
       styleStr = sanitizeSafeCssStyle(val)
@@ -215,18 +245,22 @@ function sanitizeTagAttributes(tag: string, rawAttrs: string): string | null {
       alignVal = val.toLowerCase()
     } else if (tag === 'font' && name === 'color' && SAFE_COLOR_RE.test(val)) {
       extraStyle = extraStyle ? `${extraStyle}; color: ${val}` : `color: ${val}`
+    } else if (isCell && (name === 'colspan' || name === 'rowspan') && /^\d{1,6}$/.test(val)) {
+      const span = Number(val)
+      if (span >= 1 && span <= MAX_TABLE_SPAN) spans.set(name, span)
     }
   }
 
   if (tag === 'center' && !alignVal && !styleStr.includes('text-align')) alignVal = 'center'
-  if (alignVal) {
-    extraStyle = extraStyle ? `${extraStyle}; text-align: ${alignVal}` : `text-align: ${alignVal}`
-  }
+  // <table> 上的 align 指表格自身的位置，其余标签指内部文字的对齐方式。
+  const alignStyle = tag === 'table' ? TABLE_ALIGN_STYLES[alignVal] : alignVal && `text-align: ${alignVal}`
+  if (alignStyle) extraStyle = extraStyle ? `${extraStyle}; ${alignStyle}` : alignStyle
 
   const combinedStyle = [extraStyle, styleStr].filter(Boolean).join('; ')
   let out = ''
   if (combinedStyle) out += ` style="${escapeAttr(combinedStyle)}"`
   if (titleVal) out += ` title="${escapeAttr(titleVal)}"`
+  for (const [name, span] of spans) out += ` ${name}="${span}"`
   return out
 }
 
@@ -358,6 +392,29 @@ function splitLeadingSummary(text: string): { summary: string; rest: string } | 
     summary: text.slice(open.end, closeStart).trim(),
     rest: text.slice(closeStart + close[0].length).trim(),
   }
+}
+
+interface GaugeCloser {
+  name: string
+  start: number
+  end: number
+}
+
+// 每段行内文本只收集一次闭合标签，避免大量未闭合的 <progress> 都重扫到文末。
+const gaugeClosers = new WeakMap<StateInline, GaugeCloser[]>()
+
+function findGaugeCloser(state: StateInline, from: number): GaugeCloser | null {
+  let closers = gaugeClosers.get(state)
+  if (!closers) {
+    closers = Array.from(state.src.matchAll(/<\/(progress|meter)\s*>/gi), (match) => ({
+      name: match[1]!.toLowerCase(),
+      start: match.index,
+      end: match.index + match[0].length,
+    }))
+    gaugeClosers.set(state, closers)
+  }
+  const found = closers[lowerBound(closers.length, (i) => closers[i]!.start, from)]
+  return found && found.end <= state.posMax ? found : null
 }
 
 export function safeInlineHtmlPlugin(md: MarkdownIt): void {
@@ -502,6 +559,21 @@ export function safeInlineHtmlPlugin(md: MarkdownIt): void {
         token.content = `<${tag.name}>`
       }
       state.pos = tag.end
+      return true
+    }
+
+    if (GAUGE_TAGS.has(tag.name)) {
+      // 必须连同闭合标签一起处理：未闭合的 <progress> 会把后面的正文当成不显示的后备内容吞掉。
+      if (tag.closing) return false
+      const gaugeAttrs = sanitizeGaugeAttributes(tag.attrs)
+      const closer = tag.selfClosing ? null : findGaugeCloser(state, tag.end)
+      if (gaugeAttrs === null || (!tag.selfClosing && closer?.name !== tag.name)) return false
+      if (!silent) {
+        const fallback = closer ? escapeHtml(state.src.slice(tag.end, closer.start)) : ''
+        const token = state.push('zf_safe_html', '', 0)
+        token.content = `<${tag.name}${gaugeAttrs}>${fallback}</${tag.name}>`
+      }
+      state.pos = closer ? closer.end : tag.end
       return true
     }
 

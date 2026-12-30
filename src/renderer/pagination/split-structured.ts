@@ -256,53 +256,77 @@ export async function splitOversizedTables(
       const thead = Array.from(child.children).find((n) => n.tagName === 'THEAD') as
         | HTMLElement
         | undefined
-      const tbody = Array.from(child.children).find((n) => n.tagName === 'TBODY') as
-        | HTMLElement
-        | undefined
       const tfoot = Array.from(child.children).find((n) => n.tagName === 'TFOOT') as
         | HTMLElement
         | undefined
-      const rowContainer = tbody ?? child
-      const rows = Array.from(rowContainer.children).filter(
-        (n) => n.tagName === 'TR',
-      ) as HTMLElement[]
-      if (rows.length <= 1) continue
+      const caption = Array.from(child.children).find((n) => n.tagName === 'CAPTION') as
+        | HTMLElement
+        | undefined
+      const bodies = Array.from(child.children).filter((n) => n.tagName === 'TBODY') as HTMLElement[]
 
-      const theadHeight = thead ? thead.getBoundingClientRect().height : 0
-      const rowBudget = Math.max(120, budget - theadHeight - 12)
-      const rowChunks: HTMLElement[][] = []
-      let currentRows: HTMLElement[] = []
+      // 被 rowspan 连在一起的行作为一个整体，分页时不从合并单元格中间切开。
+      const units: { body: HTMLElement; rows: HTMLElement[]; height: number }[] = []
+      for (const body of bodies.length > 0 ? bodies : [child]) {
+        const rows = Array.from(body.children).filter((n) => n.tagName === 'TR') as HTMLElement[]
+        let unitEnd = 0
+        for (let r = 0; r < rows.length; r++) {
+          const row = rows[r]!
+          if (r >= unitEnd) units.push({ body, rows: [], height: 0 })
+          unitEnd = Math.max(unitEnd, r + 1)
+          for (const cell of Array.from(row.children) as HTMLTableCellElement[]) {
+            unitEnd = Math.max(unitEnd, r + (cell.rowSpan || 1))
+          }
+          const unit = units[units.length - 1]!
+          unit.rows.push(row)
+          unit.height += row.getBoundingClientRect().height
+        }
+      }
+      if (units.length <= 1) continue
+
+      const fixedHeight =
+        (thead ? thead.getBoundingClientRect().height : 0) +
+        (tfoot ? tfoot.getBoundingClientRect().height : 0) +
+        (caption ? caption.getBoundingClientRect().height : 0)
+      const rowBudget = Math.max(120, budget - fixedHeight - 12)
+      const chunks: (typeof units)[] = []
+      let currentUnits: typeof units = []
       let currentTableHeight = 0
 
-      for (const tr of rows) {
-        const trHeight = tr.getBoundingClientRect().height
-        if (currentRows.length > 0 && currentTableHeight + trHeight > rowBudget) {
-          rowChunks.push(currentRows)
-          currentRows = []
+      for (const unit of units) {
+        if (currentUnits.length > 0 && currentTableHeight + unit.height > rowBudget) {
+          chunks.push(currentUnits)
+          currentUnits = []
           currentTableHeight = 0
         }
-        currentRows.push(tr)
-        currentTableHeight += trHeight
+        currentUnits.push(unit)
+        currentTableHeight += unit.height
       }
-      if (currentRows.length > 0) {
-        rowChunks.push(currentRows)
+      if (currentUnits.length > 0) {
+        chunks.push(currentUnits)
       }
 
-      if (rowChunks.length <= 1) continue
+      if (chunks.length <= 1) continue
 
       const fragment = document.createDocumentFragment()
-      for (let c = 0; c < rowChunks.length; c++) {
+      for (let c = 0; c < chunks.length; c++) {
         const cloneTable = child.cloneNode(false) as HTMLElement
+        if (caption && c === 0) cloneTable.appendChild(caption)
         if (colgroup) cloneTable.appendChild(colgroup.cloneNode(true))
         if (thead) cloneTable.appendChild(thead.cloneNode(true))
-        const cloneBody = tbody
-          ? (tbody.cloneNode(false) as HTMLElement)
-          : document.createElement('tbody')
-        for (const tr of rowChunks[c]!) {
-          cloneBody.appendChild(tr)
+        let sourceBody: HTMLElement | null = null
+        let cloneBody: HTMLElement | null = null
+        for (const unit of chunks[c]!) {
+          if (!cloneBody || unit.body !== sourceBody) {
+            sourceBody = unit.body
+            cloneBody =
+              unit.body === child
+                ? document.createElement('tbody')
+                : (unit.body.cloneNode(false) as HTMLElement)
+            cloneTable.appendChild(cloneBody)
+          }
+          cloneBody.append(...unit.rows)
         }
-        cloneTable.appendChild(cloneBody)
-        if (tfoot && c === rowChunks.length - 1) {
+        if (tfoot && c === chunks.length - 1) {
           cloneTable.appendChild(tfoot)
         }
         fragment.appendChild(cloneTable)

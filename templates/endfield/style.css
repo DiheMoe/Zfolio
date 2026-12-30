@@ -252,13 +252,15 @@
   padding: 9px 11px;
 }
 
-.zf-ef-sheet .zf-prose table td:first-child {
+.zf-ef-sheet .zf-prose table td:first-child:where(:not(.zf-cell-not-first)) {
   font-weight: 650;
   font-family: var(--zf-font-mono);
   font-size: 0.92em;
 }
 
-.zf-ef-sheet .zf-prose table tbody tr:last-child td {
+.zf-ef-sheet .zf-prose table tbody tr:last-child td,
+.zf-ef-sheet .zf-prose table tbody td.zf-cell-last-row,
+.zf-ef-sheet .zf-prose table tfoot tr:last-child td {
   border-bottom: 0;
 }
 

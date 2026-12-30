@@ -114,7 +114,10 @@ export async function hydrateDiagrams(
               el: HTMLElement,
               theme?: string | Record<string, unknown>,
               opts?: { renderer: 'svg'; width: number; height: number },
-            ) => { setOption: (opt: Record<string, unknown>) => void; dispose: () => void }
+            ) => {
+              setOption: (opt: Record<string, unknown>, notMerge?: boolean) => void
+              dispose: () => void
+            }
           }
         }
         if (!g.echarts) return
@@ -122,8 +125,7 @@ export async function hydrateDiagrams(
         for (const pre of blocks) {
           const raw = pre.textContent?.trim() ?? ''
           let container: HTMLDivElement | null = null
-          let chart: { setOption: (opt: Record<string, unknown>) => void; dispose: () => void } | null =
-            null
+          let chart: ReturnType<NonNullable<typeof g.echarts>['init']> | null = null
           try {
             const parsed: unknown = JSON.parse(raw)
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -197,7 +199,46 @@ export async function hydrateDiagrams(
                 axisTextTop = autoGrid.top - (yAxis?.name ? 30 : 8)
               }
             }
-            chart.setOption({ ...option, animation: false })
+
+            // 雷达图默认撑满画布，顶部的指标名会与标题、图例重叠；作者未指定位置时让出它们实际占用的高度。
+            const radars = [option.radar].flat() as (Record<string, unknown> | undefined)[]
+            const radar = radars.length === 1 ? radars[0] : undefined
+            const legends = [option.legend ?? []].flat() as Record<string, unknown>[]
+            if (
+              radar &&
+              radar.center === undefined &&
+              radar.radius === undefined &&
+              (option.title !== undefined || legends.length > 0)
+            ) {
+              // 先把雷达图收成中心一点再画一次，剩下的文字就是标题和图例，换行、字号和位置都以实测为准。
+              chart.setOption({
+                ...option,
+                legend: legends.filter((item) => item.orient !== 'vertical'),
+                radar: { ...radar, radius: 0, axisName: { show: false } },
+                animation: false,
+              })
+              const frame = container.getBoundingClientRect()
+              const middle = frame.height / 2
+              let top = 0
+              let bottom = frame.height - 4
+              for (const text of container.querySelectorAll('svg text')) {
+                const box = text.getBoundingClientRect()
+                if (box.height === 0) continue
+                if (box.bottom - frame.top < middle - 24) top = Math.max(top, box.bottom - frame.top + 8)
+                if (box.top - frame.top > middle + 24) bottom = Math.min(bottom, box.top - frame.top - 8)
+              }
+              if (top > 0) {
+                const axisName = radar.axisName as { fontSize?: unknown } | undefined
+                const nameHeight = (Number(axisName?.fontSize) || 12) * 1.35
+                const nameRoom = (Number(radar.axisNameGap ?? 15) || 0) + nameHeight
+                const radius = Math.min(
+                  Math.min(frame.width, frame.height) * 0.375,
+                  Math.max(40, (bottom - top) / 2 - nameRoom),
+                )
+                option.radar = { ...radar, center: ['50%', (top + bottom) / 2], radius }
+              }
+            }
+            chart.setOption({ ...option, animation: false }, true)
 
             // containLabel 不计入首末标签和轴名称伸出绘图区的部分，其宽度又取决于内容与字体；实测超出画布时再补足边距。
             if (autoGrid) {

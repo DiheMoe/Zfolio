@@ -257,6 +257,75 @@ html, body {
 .zf-prose table.zf-table-break td {
   overflow-wrap: anywhere;
 }
+/* 以下为 HTML 表格独有的结构，Markdown 表格不会产生。 */
+.zf-prose caption {
+  caption-side: top;
+  padding: 0 0 0.55em;
+  text-align: center;
+  font-weight: 600;
+  color: var(--zf-muted);
+}
+.zf-prose table :is(th, td)[rowspan] { vertical-align: middle; }
+#zf-root .zf-prose table tbody th {
+  border-bottom-width: 1px;
+  border-bottom-color: var(--zf-border);
+}
+.zf-prose table tbody + tbody > tr:first-child > :is(th, td) { border-top: 1px solid var(--zf-border); }
+.zf-prose table tfoot :is(th, td) { font-weight: 600; }
+.zf-prose table tfoot tr:first-child > :is(th, td) { border-top: 1px solid var(--zf-border-strong); }
+/* 单元格自带 text-align，写在行或分组上的对齐方式需要显式继承才能生效。 */
+#zf-root .zf-prose table tr[style*="text-align:"] > :is(th, td),
+#zf-root .zf-prose table :is(thead, tbody, tfoot)[style*="text-align:"] > tr > :is(th, td) {
+  text-align: inherit;
+}
+
+/* 轨道用不透明底色，放在任何背景（例如彩色 div）上都能看清。 */
+.zf-prose :is(progress, meter) {
+  --zf-gauge-track: color-mix(in srgb, var(--zf-fg) 12%, var(--zf-surface));
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  width: 10em;
+  max-width: 100%;
+  height: 0.72em;
+  vertical-align: baseline;
+  border: 1px solid color-mix(in srgb, var(--zf-fg) 32%, var(--zf-surface));
+  border-radius: 999px;
+  background: var(--zf-gauge-track);
+  overflow: hidden;
+}
+.zf-prose meter { width: 7em; }
+.zf-prose progress::-webkit-progress-inner-element,
+.zf-prose meter::-webkit-meter-inner-element {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+/* meter 的填充条默认只占中间一半高度，需要显式撑满。 */
+.zf-prose progress::-webkit-progress-bar,
+.zf-prose meter::-webkit-meter-bar {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--zf-gauge-track);
+}
+.zf-prose progress::-webkit-progress-value,
+.zf-prose meter::-webkit-meter-optimum-value,
+.zf-prose meter::-webkit-meter-suboptimum-value,
+.zf-prose meter::-webkit-meter-even-less-good-value {
+  display: block;
+  height: 100%;
+  border-radius: 0;
+  background: var(--zf-gauge-fill);
+}
+.zf-prose meter::-webkit-meter-optimum-value { background: color-mix(in srgb, #16a34a 78%, var(--zf-fg)); }
+.zf-prose meter::-webkit-meter-suboptimum-value { background: color-mix(in srgb, #d97706 78%, var(--zf-fg)); }
+.zf-prose meter::-webkit-meter-even-less-good-value { background: color-mix(in srgb, #ef4444 78%, var(--zf-fg)); }
 
 .zf-prose img {
   display: block;

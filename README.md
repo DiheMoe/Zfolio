@@ -52,7 +52,7 @@ volumes:
 
 ## 说明
 
-- Markdown 支持 GFM、YAML Frontmatter、Shiki 全语言高亮（含行号、`{1,3-5}` 行高亮、`title` 与 `[!code ++/--]` / `diff` 差异高亮）、KaTeX（`$`/`$$`、`\(...\)`/`\[...\]`、`math` 代码块与 `\ce{}` 化学式）、GitHub Callout 与 `:::` 自定义容器、定义列表、`++下划线++`、白名单清洗的安全 HTML/CSS 与 `<details>` 折叠块、SVG（内联 `<svg>` 与 `svg`/`xml`/`html` 围栏代码块）、Mermaid 和 ECharts；图表语法错误时回退源码，不中断渲染。
+- Markdown 支持 GFM、YAML Frontmatter、Shiki 全语言高亮（含行号、`{1,3-5}` 行高亮、`title` 与 `[!code ++/--]` / `diff` 差异高亮）、KaTeX（`$`/`$$`、`\(...\)`/`\[...\]`、`math` 代码块与 `\ce{}` 化学式）、GitHub Callout 与 `:::` 自定义容器、定义列表、`++下划线++`、白名单清洗的安全 HTML/CSS 与 `<details>` 折叠块、HTML 表格（支持 `colspan` / `rowspan` 合并单元格，单元格内可用行内 Markdown）、`<progress>` / `<meter>` 进度条、SVG（内联 `<svg>` 与 `svg`/`xml`/`html` 围栏代码块）、Mermaid 和 ECharts；图表语法错误时回退源码，不中断渲染。
 - `POST /v1/html` 始终禁用页面 JavaScript。
 - 外链图片经 DNS 解析后校验公网 IP，阻断内网与元数据地址，拉取失败时以占位图降级；内联图片可通过 `assets` 传入并以 `asset://<key>` 引用。
 - 单图高度超过 16000 px 返回 `422`，长内容请使用 `output.mode: "paginate"` 或 `"auto"`。

@@ -195,12 +195,14 @@
   border-right: 1px solid var(--zf-border);
 }
 
-.zf-term-window .zf-prose table th:last-child,
-.zf-term-window .zf-prose table td:last-child {
+.zf-term-window .zf-prose table th:last-child:where(:not(.zf-cell-not-last)),
+.zf-term-window .zf-prose table td:last-child:where(:not(.zf-cell-not-last)) {
   border-right: 0;
 }
 
-.zf-term-window .zf-prose table tbody tr:last-child td {
+.zf-term-window .zf-prose table tbody tr:last-child td,
+.zf-term-window .zf-prose table tbody td.zf-cell-last-row,
+.zf-term-window .zf-prose table tfoot tr:last-child td {
   border-bottom: 0;
 }
 

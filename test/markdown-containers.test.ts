@@ -47,6 +47,27 @@ describe('worst-case input stays linear', () => {
     'unclosed <svg> alternating with quotes': '<svg>\n\n> <svg>\n\n'.repeat(size / 16),
     'one </svg> followed by many tags': `<svg>\n<svg>\n</svg>\n${'<g>\n'.repeat(size / 4)}`,
     'many callouts': '> [!TIP]\n\n'.repeat((size * 3) / 10),
+    'table tag followed by spaces': `<table${' '.repeat(size)}x`,
+    'unclosed <table> lines': '<table>\n'.repeat(size / 8),
+    'unclosed <table> with rows': '<table>\n<tr><td>a</td></tr>\n'.repeat(size / 28),
+    'unclosed <table> alternating with quotes': '<table>\n\n> <table>\n\n'.repeat(size / 20),
+    'unclosed <table> alternating with lists': '- <table>\n\n<table>\n\n'.repeat(size / 20),
+    'one <table> followed by many lines': `<table>\n${'<tr>\n'.repeat(size / 5)}`,
+    'unclosed cells in a closed table': `<table>${'<tr><td>'.repeat(size / 8)}</table>`,
+    'unclosed code spans in table cells': `<table>\n${'<table>\n<tr><td>`\n'.repeat(size / 18)}</table>`,
+    'code spans of growing length in a table': `<table><tr><td>${Array.from({ length: 340 }, (_, i) => '`'.repeat(i + 1)).join(' ')}</td></tr></table>`,
+    'long run of backslashes': '\\'.repeat(size),
+    'backslashes in a table cell': `<table><tr><td>${'\\'.repeat(size)}</td></tr></table>`,
+    'huge colspans': `<table>${`<tr>${'<td colspan="1000"></td>'.repeat(50)}</tr>`.repeat(size / 1200)}</table>`,
+    'growing rowspans': `<table>${'<tr><td rowspan="1000"></td></tr>'.repeat(size / 34)}</table>`,
+    'unclosed <progress> inline': 'a <progress> '.repeat(size / 13),
+    'unclosed <progress> before other closers': `${'<progress>'.repeat(size / 20)}${'</meter>'.repeat(size / 16)}`,
+    'unclosed <meter> lines': '<meter value="1">\n'.repeat(size / 18),
+    'closing gauge tag followed by spaces': `<progress>${`</progress${' '.repeat(60)}`.repeat(size / 70)}`,
+    'escaped brackets in a sentence': 'a \\[b\\] '.repeat(size / 8),
+    'unclosed \\[ in a sentence closed on a later line': `${'a \\[ '.repeat(size / 5)}\nb \\] c`,
+    'formulas in a sentence': 'a \\[b=c\\] '.repeat(size / 100),
+    'unclosed tags before \\[': `${'<a '.repeat(size / 3)}\\[x\\] b`,
     'spaces before a code annotation': `\`\`\`txt\nx${' '.repeat(size)}y // [!code ++]\n\`\`\``,
   }
 
@@ -175,6 +196,199 @@ describe('block HTML containers', () => {
     expect(sanitizeSafeCssStyle('width: calc((100% - 2px) * (1 / 3))')).toBe(
       'width: calc((100% - 2px) * (1 / 3))',
     )
+  })
+})
+
+describe('HTML tables', () => {
+  const SAMPLE = [
+    '<table>',
+    '<tr><th rowspan="2">区域</th><th colspan="2">资源</th></tr>',
+    '<tr><th>CPU</th><th>内存</th></tr>',
+    '<tr><td rowspan="2">华东</td><td>8C</td><td>16G</td></tr>',
+    '<tr><td>16C</td><td>32G</td></tr>',
+    '</table>',
+  ]
+
+  it('renders merged cells and treats leading <th> rows as the header', async () => {
+    const html = await render(SAMPLE)
+    expect(html).not.toContain('&lt;')
+    const [head, body] = html.split('</thead>')
+    expect(count(head!, '<tr>')).toBe(2)
+    expect(count(body!, '<tr>')).toBe(2)
+    expect(head).toContain('<th class="zf-cell-last-row" rowspan="2">区域</th>')
+    expect(head).toContain('<th colspan="2">资源</th>')
+    expect(body).toContain('<td class="zf-cell-last-row" rowspan="2">华东</td>')
+    expect(await render(SAMPLE.join(''))).toBe(html)
+
+    const separateBody = await render(
+      '<table><tr><th>a</th></tr><tbody><tr><td>b</td></tr></tbody></table>',
+    )
+    expect(separateBody.indexOf('a</th>')).toBeLessThan(separateBody.indexOf('</thead>'))
+    expect(await render('<table><tr><th>a</th></tr></table>')).not.toContain('<thead>')
+    expect(
+      await render('<table><tr><th rowspan="2">a</th></tr><tr><td>b</td></tr></table>'),
+    ).not.toContain('<thead>')
+  })
+
+  it('supports every table section and parses inline Markdown in cells', async () => {
+    const html = await render([
+      '<table title="t">',
+      '<caption>**标题**</caption>',
+      '<thead><tr><th align="right">a</th><th>b</th></tr></thead>',
+      '<tbody>',
+      '  <tr>',
+      '    <td>',
+      '',
+      '      **粗** `<td>` \\| \\<tr> <kbd>F5</kbd>',
+      '',
+      '    </td>',
+      '    <td style="color: red; position: fixed">$x^2$</td>',
+      '  </tr>',
+      '</tbody>',
+      '<tfoot><tr><td colspan="2">合计</td></tr></tfoot>',
+      '</table>',
+      '',
+      '**after**',
+    ])
+    expect(html).toContain('<table title="t">')
+    expect(html).toContain('<caption><strong>标题</strong></caption>')
+    expect(html).toContain('<th style="text-align: right">a</th>')
+    expect(html).toContain('<td><strong>粗</strong> <code>&lt;td&gt;</code> | &lt;tr&gt; <kbd>F5</kbd></td>')
+    expect(html).toContain('<td style="color: red"><span class="katex">')
+    expect(html).toContain('<tfoot><tr><td colspan="2">合计</td>')
+    expect(html).toContain('<strong>after</strong>')
+  })
+
+  it('works inside containers, lists, and quotes, and interrupts a paragraph', async () => {
+    const table = ['<table>', '<tr><td>x</td></tr>', '</table>']
+    for (const lines of [
+      ['::: tip', ...table, ':::'],
+      ['<div>', ...table, '</div>'],
+      ['- item', '', ...table.map((line) => `  ${line}`)],
+      table.map((line) => `> ${line}`),
+      ['text', ...table, 'text'],
+    ]) {
+      const html = await render(lines)
+      expect(count(html, '<table>'), html).toBe(1)
+      expect(html).not.toContain('&lt;')
+    }
+  })
+
+  it('only accepts positive spans within the limit and drops unknown attributes', async () => {
+    const cell = async (attrs: string) =>
+      /<td[^>]*>/.exec(await render(`<table><tr><td ${attrs}>x</td></tr></table>`))![0]
+    expect(await cell('colspan="2" rowspan=\'3\'')).toBe('<td colspan="2" rowspan="3">')
+    expect(await cell('colspan=1000')).toBe('<td colspan="1000">')
+    for (const value of ['0', '-1', '1.5', '2x', '', '1001', '99999999999', '100%']) {
+      expect(await cell(`colspan="${value}" rowspan="${value}"`), value).toBe('<td>')
+    }
+    expect(await cell('width="9" class="a" id="b" nowrap colspan="2"')).toBe('<td colspan="2">')
+    expect(await render('<table align="center" style="width: 50%"><tr><td>x</td></tr></table>')).toContain(
+      '<table style="margin-left: auto; margin-right: auto; width: 50%">',
+    )
+    expect(await render('<table colspan="2"><tr rowspan="2"><td>x</td></tr></table>')).not.toMatch(/span=/)
+  })
+
+  it('shows the source when tags are unbalanced, misplaced, or carry event handlers', async () => {
+    for (const source of [
+      '<table><tr><td>x</td></tr>',
+      '<table><tr><td>x</tr></table>',
+      '<table><tr><td>x</td></table>',
+      '<table><tr><td>x</td></tr></tbody></table>',
+      '<table><tbody><tr><td>x</td></tr></table>',
+      '<table><td>x</td></table>',
+      '<table>stray<tr><td>x</td></tr></table>',
+      '<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>',
+      '<table><tr><td>x</td></tr></table> tail',
+      '<table><tr><td/></tr></table>',
+      '<table></table>',
+      '<table onclick="x()"><tr><td>x</td></tr></table>',
+      '<table><tr ONCLICK=x()><td>x</td></tr></table>',
+      '<table><tr><td colspan="2" onmouseover="x()">x</td></tr></table>',
+    ]) {
+      const html = await render(source)
+      expect(html, source).toContain('&lt;table')
+      expect(html, source).not.toMatch(/<(?:table|tr|td)\b/)
+    }
+  })
+
+  it('leaves later content alone when a table is never closed', async () => {
+    const html = await render(['<table>', '<tr><td>a', '', ...SAMPLE, '', '**after**'])
+    expect(count(html, '<table>')).toBe(1)
+    expect(html).toContain('<strong>after</strong>')
+  })
+
+  it('marks row ends that are not at the table edge', async () => {
+    const html = await render(
+      '<table><tr><td>a</td><td>b</td><td rowspan="2">c</td></tr><tr><td>d</td><td>e</td></tr></table>',
+    )
+    expect(html).toContain('<td class="zf-cell-not-last">e</td>')
+    expect(count(html, 'zf-cell-not')).toBe(1)
+    expect(html).toContain('<td class="zf-cell-last-row" rowspan="2">c</td>')
+    expect(await render(SAMPLE)).toContain('<td class="zf-cell-not-first">16C</td>')
+  })
+})
+
+describe('<progress> and <meter>', () => {
+  it('renders both with numeric attributes only', async () => {
+    expect(await render('<progress value="87" max="100"></progress>')).toBe(
+      '<p><progress value="87" max="100"></progress></p>\n',
+    )
+    expect(await render('CPU：<meter value="0.72">72%</meter>')).toBe(
+      '<p>CPU：<meter value="0.72">72%</meter></p>\n',
+    )
+    expect(
+      await render('<meter min="-1" max=10 low=\'2\' high=".5" optimum="3" value="1.25"></meter>'),
+    ).toContain('<meter min="-1" max="10" low="2" high=".5" optimum="3" value="1.25"></meter>')
+    expect(
+      await render('<progress value="1x" max="1e9" style="width: 9px" title="t" class="a"></progress>'),
+    ).toBe('<p><progress></progress></p>\n')
+    expect(await render('a <progress value="1"/> b')).toContain('a <progress value="1"></progress> b')
+  })
+
+  it('shows the source when unclosed or carrying event handlers, keeping the following text', async () => {
+    for (const source of [
+      '<progress value="1"> **after**',
+      '<progress value="1"></meter> **after**',
+      '</progress> **after**',
+      '<meter value="1" onclick="x()">1</meter> **after**',
+    ]) {
+      const html = await render(source)
+      expect(html, source).not.toMatch(/<\/?(?:progress|meter)/)
+      expect(html, source).toContain('<strong>after</strong>')
+    }
+    expect(await render('<progress value="1"><b onclick="x()">1</progress>')).not.toContain('<b')
+  })
+})
+
+describe('escaped brackets versus \\[…\\] math', () => {
+  it('treats \\[…\\] with text on both sides as escaped brackets', async () => {
+    expect(await render('文字 \\[非链接\\] 文字')).toBe('<p>文字 [非链接] 文字</p>\n')
+    expect(await render('\\*原样\\* · \\[非链接\\] · \\#非标题')).toBe('<p>*原样* · [非链接] · #非标题</p>\n')
+    expect(await render('⚠️ \\[注意\\] 请先备份')).toContain('[注意]')
+    expect(await render('a \\[b\\] c \\[d\\] e')).toBe('<p>a [b] c [d] e</p>\n')
+    expect(await render('上一行\na \\[b\\] c\n下一行')).toContain('a [b] c')
+  })
+
+  it('keeps every other form as math', async () => {
+    for (const source of [
+      '结果是 \\[\\frac{1}{2}\\] 这样',
+      '解得 \\[x^2 = 1\\] 所以成立',
+      '其中 \\[a_1\\] 是首项',
+      '已知 \\[a=b\\] 成立',
+      '\\[x^2\\]',
+      '公式 \\[x^2\\]',
+      '公式为 \\[x^2\\]。',
+      '\\[x^2\\] 是公式',
+      '**\\[x^2\\]**',
+      '上一行\n\\[x^2\\]\n下一行',
+      '前文\n公式 \\[x^2\\]\n后文',
+      '前文 \\[\nx^2\n\\] 后文',
+      '| a |\n|---|\n| \\[x^2\\] |',
+    ]) {
+      expect(count(await render(source), 'katex-display'), source).toBe(1)
+    }
+    expect(count(await render('前 \\(x\\) 中 \\(y\\) 后'), '<span class="katex">')).toBe(2)
   })
 })
 
