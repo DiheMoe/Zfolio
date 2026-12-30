@@ -54,6 +54,9 @@ const CALLOUT_ALIASES: Record<string, { kind: CalloutKind; label: string }> = {
 const CALLOUT_HEADER_RE =
   /^\[!(NOTE|INFO|ABSTRACT|SUMMARY|TIP|SUCCESS|IMPORTANT|WARNING|CAUTION|DANGER|ERROR)\](?:[ \t]+([^\n]+))?(?:\n|$)/i
 
+const ADMONITION_OPEN_RE =
+  /^(:{3,})[ \t]*(note|info|abstract|summary|tip|success|important|warning|caution|danger|error|details)(?:[ \t]+([^\n]+))?[ \t]*$/i
+
 function findClosingBlockquote(tokens: Token[], openIndex: number): number {
   let depth = 0
   for (let i = openIndex; i < tokens.length; i++) {
@@ -69,6 +72,99 @@ function findClosingBlockquote(tokens: Token[], openIndex: number): number {
 }
 
 export function calloutPlugin(md: MarkdownIt): void {
+  md.block.ruler.before(
+    'fence',
+    'zfolio_admonition',
+    (state, startLine, endLine, silent) => {
+      if (state.sCount[startLine]! - state.blkIndent >= 4) return false
+      const pos = state.bMarks[startLine]! + state.tShift[startLine]!
+      const max = state.eMarks[startLine]!
+      if (state.src.charCodeAt(pos) !== 0x3a) return false
+
+      const firstLine = state.src.slice(pos, max)
+      const openMatch = ADMONITION_OPEN_RE.exec(firstLine)
+      if (!openMatch?.[1] || !openMatch[2]) return false
+
+      const fenceLen = openMatch[1].length
+      const rawKind = openMatch[2].toLowerCase()
+      const customTitle = openMatch[3]?.trim()
+
+      let closeLine = -1
+      let depth = 1
+      for (let line = startLine + 1; line < endLine; line++) {
+        if (state.sCount[line]! - state.blkIndent >= 4) continue
+        const lPos = state.bMarks[line]! + state.tShift[line]!
+        const lMax = state.eMarks[line]!
+        const text = state.src.slice(lPos, lMax)
+        if (ADMONITION_OPEN_RE.test(text)) {
+          depth++
+          continue
+        }
+        const closeMatch = /^(:{3,})[ \t]*$/.exec(text)
+        if (closeMatch?.[1] && closeMatch[1].length >= fenceLen) {
+          depth--
+          if (depth === 0) {
+            closeLine = line
+            break
+          }
+        }
+      }
+
+      if (closeLine === -1) return false
+      if (silent) return true
+
+      const oldParentType = state.parentType
+      const oldLineMax = state.lineMax
+      state.parentType = 'blockquote'
+      state.lineMax = closeLine
+
+      if (rawKind === 'details') {
+        const openTok = state.push('zf_details_open', 'details', 1)
+        openTok.block = true
+        openTok.map = [startLine, closeLine + 1]
+
+        const sumOpen = state.push('zf_summary_open', 'summary', 1)
+        sumOpen.block = true
+        const sumInline = state.push('inline', '', 0)
+        sumInline.content = customTitle || '详情'
+        sumInline.children = []
+        const sumClose = state.push('zf_summary_close', 'summary', -1)
+        sumClose.block = true
+
+        const bodyOpen = state.push('zf_details_body_open', 'div', 1)
+        bodyOpen.block = true
+        state.md.block.tokenize(state, startLine + 1, closeLine)
+        const bodyClose = state.push('zf_details_body_close', 'div', -1)
+        bodyClose.block = true
+
+        const closeTok = state.push('zf_details_close', 'details', -1)
+        closeTok.block = true
+      } else {
+        const resolved = CALLOUT_ALIASES[rawKind]!
+        const config = CALLOUTS[resolved.kind]
+        const openTok = state.push('zf_callout_open', 'aside', 1)
+        openTok.block = true
+        openTok.map = [startLine, closeLine + 1]
+        openTok.meta = {
+          kind: resolved.kind,
+          title: customTitle || resolved.label,
+          iconSvg: config.iconSvg,
+        }
+
+        state.md.block.tokenize(state, startLine + 1, closeLine)
+
+        const closeTok = state.push('zf_callout_close', 'aside', -1)
+        closeTok.block = true
+      }
+
+      state.parentType = oldParentType
+      state.lineMax = oldLineMax
+      state.line = closeLine + 1
+      return true
+    },
+    { alt: ['paragraph', 'reference', 'blockquote', 'list'] },
+  )
+
   md.core.ruler.after('block', 'zfolio_callout', (state) => {
     const tokens = state.tokens
     for (let i = 0; i < tokens.length; i++) {

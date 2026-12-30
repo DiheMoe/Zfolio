@@ -6,13 +6,15 @@ import taskLists from 'markdown-it-task-lists'
 import sub from 'markdown-it-sub'
 import sup from 'markdown-it-sup'
 import mark from 'markdown-it-mark'
-import type { BundledLanguage } from 'shiki'
 import { escapeHtml } from '../domain/html-escape.js'
 import type { MarkdownFeatures } from '../domain/types.js'
 import { calloutPlugin } from './callout.js'
 import { cjkStrongPlugin } from './cjk-emphasis.js'
+import { parseFenceMeta, renderMarkdownCodeBlock } from './code-fence.js'
+import { deflistPlugin } from './deflist.js'
 import type { CodeHighlighter } from './highlighter.js'
 import { safeInlineHtmlPlugin } from './inline-html.js'
+import { insPlugin } from './ins.js'
 import { latexBracketMathPlugin } from './latex-math.js'
 import { extractStandaloneSvg, inlineSvgPlugin, sanitizeSvg } from './svg.js'
 
@@ -50,16 +52,12 @@ export interface ParsedMarkdown {
   features: MarkdownFeatures
 }
 
-function normalizeLang(info: string): string {
-  const token = info.trim().split(/\s+/)[0] ?? ''
-  return token.toLowerCase()
-}
-
 export interface RenderEnv {
   features: MarkdownFeatures
   assetKeys: Set<string>
   inlineAssetPrefix: string
   svgCount: number
+  shikiTheme: string
 }
 
 const SPECIAL_FENCE_LANGS = new Set(['mermaid', 'echarts', 'chart', 'svg', 'math'])
@@ -67,7 +65,7 @@ const SPECIAL_FENCE_LANGS = new Set(['mermaid', 'echarts', 'chart', 'svg', 'math
 function collectFenceLangsFromTokens(tokens: readonly Token[], langs = new Set<string>()): string[] {
   for (const token of tokens) {
     if (token.type === 'fence' && token.info) {
-      const lang = normalizeLang(token.info)
+      const lang = parseFenceMeta(token.info).lang
       if (lang && !SPECIAL_FENCE_LANGS.has(lang)) {
         langs.add(lang)
       }
@@ -81,8 +79,8 @@ function collectFenceLangsFromTokens(tokens: readonly Token[], langs = new Set<s
 
 export class MarkdownPipeline {
   private readonly highlighter: CodeHighlighter
-  private readonly instances = new Map<string, MarkdownIt>()
-  private readonly building = new Map<string, Promise<MarkdownIt>>()
+  private instance: MarkdownIt | null = null
+  private building: Promise<MarkdownIt> | null = null
 
   constructor(highlighter: CodeHighlighter) {
     this.highlighter = highlighter
@@ -90,7 +88,10 @@ export class MarkdownPipeline {
 
   async warmup(shikiThemes: readonly string[]): Promise<void> {
     const unique = [...new Set(shikiThemes)]
-    await Promise.all(unique.map((theme) => this.getInstance(theme)))
+    await Promise.all([
+      this.getInstance(),
+      ...unique.map((theme) => this.highlighter.ensureTheme(theme)),
+    ])
   }
 
   async render(
@@ -99,12 +100,16 @@ export class MarkdownPipeline {
     assets: Record<string, string>,
     inlineAssetScope?: string,
   ): Promise<ParsedMarkdown> {
-    const md = await this.getInstance(shikiTheme)
+    const [md] = await Promise.all([
+      this.getInstance(),
+      this.highlighter.ensureTheme(shikiTheme),
+    ])
     const env: RenderEnv = {
       features: { math: false, mermaid: false, echarts: false },
       assetKeys: new Set(Object.keys(assets)),
       inlineAssetPrefix: buildInlineAssetPrefix(inlineAssetScope),
       svgCount: 0,
+      shikiTheme,
     }
     const tokens = md.parse(markdown, env)
     const fenceLangs = collectFenceLangsFromTokens(tokens)
@@ -118,30 +123,25 @@ export class MarkdownPipeline {
     return { html, features: env.features }
   }
 
-  private async getInstance(shikiTheme: string): Promise<MarkdownIt> {
-    const cached = this.instances.get(shikiTheme)
-    if (cached) return cached
+  private async getInstance(): Promise<MarkdownIt> {
+    if (this.instance) return this.instance
+    if (this.building) return this.building
 
-    const inflight = this.building.get(shikiTheme)
-    if (inflight) return inflight
-
-    const promise = this.buildInstance(shikiTheme)
+    this.building = this.buildInstance()
       .then((md) => {
-        this.instances.set(shikiTheme, md)
-        this.building.delete(shikiTheme)
+        this.instance = md
+        this.building = null
         return md
       })
       .catch((err) => {
-        this.building.delete(shikiTheme)
+        this.building = null
         throw err
       })
 
-    this.building.set(shikiTheme, promise)
-    return promise
+    return this.building
   }
 
-  private async buildInstance(shikiTheme: string): Promise<MarkdownIt> {
-    await this.highlighter.ensureTheme(shikiTheme)
+  private async buildInstance(): Promise<MarkdownIt> {
     const hl = await this.highlighter.get()
 
     const md = new MarkdownIt({
@@ -149,30 +149,12 @@ export class MarkdownPipeline {
       linkify: true,
       typographer: false,
       breaks: false,
-      highlight: (code, rawLang) => {
-        const requested = normalizeLang(rawLang || '')
-        const loaded = hl.getLoadedLanguages()
-        const lang = requested && loaded.includes(requested) ? requested : 'plaintext'
-        const trimmed = code.endsWith('\n') ? code.slice(0, -1) : code
-        return hl.codeToHtml(trimmed, {
-          lang: lang as BundledLanguage,
-          theme: shikiTheme,
-          transformers: [
-            {
-              name: 'zfolio:code-lang-class',
-              code(node) {
-                this.addClassToHast(node, `language-${lang}`)
-              },
-            },
-          ],
-        })
-      },
     })
 
-    const shikiFence = md.renderer.rules.fence
-    md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+    md.renderer.rules.fence = (tokens, idx, _options, env) => {
       const token = tokens[idx]
-      const lang = normalizeLang(token?.info ?? '')
+      const rawInfo = token?.info ?? ''
+      const lang = parseFenceMeta(rawInfo).lang
       const renderEnv = env as RenderEnv | undefined
 
       if (lang === 'mermaid') {
@@ -200,15 +182,12 @@ export class MarkdownPipeline {
         }
       }
 
-      const rendered = shikiFence
-        ? shikiFence.call(self, tokens, idx, options, env, self)
-        : self.renderToken(tokens, idx, options)
-
-      const label = lang && lang !== 'plaintext' && lang !== 'text' ? lang : ''
-      const header = label
-        ? `<div class="zf-codeblock-bar"><span class="zf-codeblock-lang">${escapeHtml(label)}</span></div>`
-        : ''
-      return `<div class="zf-codeblock">${header}${rendered}</div>\n`
+      return renderMarkdownCodeBlock(
+        hl,
+        renderEnv?.shikiTheme ?? 'github-light',
+        token?.content ?? '',
+        rawInfo,
+      )
     }
 
     const defaultImage = md.renderer.rules.image
@@ -232,9 +211,11 @@ export class MarkdownPipeline {
     md.use(katex, { mhchem: true, mathFence: true })
     md.use(latexBracketMathPlugin)
     md.use(cjkStrongPlugin)
+    md.use(insPlugin)
     md.use(inlineSvgPlugin)
     md.use(safeInlineHtmlPlugin)
     md.use(calloutPlugin)
+    md.use(deflistPlugin)
     md.use(footnote as unknown as PluginSimple)
     md.use(taskLists, { enabled: false, label: false })
     md.use(sub)

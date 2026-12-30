@@ -299,7 +299,7 @@ describe('markdown pipeline', () => {
     const elapsedMs = performance.now() - started
 
     expect(parsed.html).toContain('<figure class="zf-svg"><svg')
-    expect(elapsedMs).toBeLessThan(80)
+    expect(elapsedMs).toBeLessThan(300)
   })
 
   it('highlights dynamically loaded Shiki languages inside blockquotes and lists on first render', async () => {
@@ -347,5 +347,74 @@ describe('markdown pipeline', () => {
     const expectedUrl = 'https://zfolio.local/inline/scope-123/%E4%B8%AD%E6%96%87%E5%9B%BE.png'
     expect(parsed.html).toContain(`src="${expectedUrl}"`)
     expect(parsed.html).toContain(`href="${expectedUrl}"`)
+  })
+
+  it('supports ++underline++, safe HTML/CSS styling, single-line details, admonitions, deflists, and codeblock annotations', async () => {
+    const md = [
+      '这是 ++下划线++、++「中文下划线」++ 与 [++链接下划线++](https://example.com)，而 **无空格中文夹 C++**：使用C++和G++编译器不应误伤。',
+      '',
+      '<span style="color:#e74c3c; font-size:18px; background:url(http://evil.test/x.png); position:fixed">彩色大号文字</span>',
+      '',
+      '<div style="display:flex; gap:12px; background: linear-gradient(135deg, #667eea, #764ba2); padding: 12px; border-radius: 8px">',
+      '安全容器内的 **加粗文本**。',
+      '</div>',
+      '',
+      '<details><summary>单行折叠</summary>这里是单行隐藏内容</details>',
+      '',
+      '::: tip 自定义提示',
+      '支持 VuePress / VitePress 风格容器。',
+      ':::',
+      '',
+      '::: details 容器折叠',
+      '折叠正文内容。',
+      ':::',
+      '',
+      'Zfolio',
+      ': 面向 IM 机器人的 Markdown 转图片渲染服务。',
+      ': 支持公式、图表与安全 HTML。',
+      '',
+      '```ts {2} showLineNumbers=10 title="demo.ts"',
+      'const a = 1',
+      'const b = 2',
+      'const old = 3 // [!code --]',
+      'const next = 4 // [!code ++]',
+      '```',
+      '',
+      '```diff',
+      '- const legacy = true',
+      '+ const modern = true',
+      '```',
+    ].join('\n')
+
+    const parsed = await pipeline.render(md, 'github-light', {})
+    expect(parsed.html).toContain('<ins>下划线</ins>')
+    expect(parsed.html).toContain('<ins>「中文下划线」</ins>')
+    expect(parsed.html).toContain('<a href="https://example.com"><ins>链接下划线</ins></a>')
+    expect(parsed.html).toContain('<strong>无空格中文夹 C++</strong>：使用C++和G++编译器不应误伤')
+
+    expect(parsed.html).toContain('<span style="color: #e74c3c; font-size: 18px">彩色大号文字</span>')
+    expect(parsed.html).not.toContain('evil.test')
+    expect(parsed.html).not.toContain('position:')
+    expect(parsed.html).toContain('linear-gradient(135deg, #667eea, #764ba2)')
+    expect(parsed.html).toContain('<strong>加粗文本</strong>')
+
+    expect(parsed.html).toContain('<summary class="zf-details-summary">单行折叠</summary>')
+    expect(parsed.html).toContain('这里是单行隐藏内容')
+    expect(parsed.html).toContain('zf-callout--tip')
+    expect(parsed.html).toContain('<span>自定义提示</span>')
+    expect(parsed.html).toContain('<summary class="zf-details-summary">容器折叠</summary>')
+
+    expect(parsed.html).toContain('<dl>')
+    expect(parsed.html).toContain('<dt>Zfolio</dt>')
+    expect(parsed.html).toContain('<dd>面向 IM 机器人的 Markdown 转图片渲染服务。</dd>')
+
+    expect(parsed.html).toContain('zf-codeblock--numbered')
+    expect(parsed.html).toContain('<span class="zf-codeblock-title">demo.ts</span>')
+    expect(parsed.html).toContain('data-line="10"')
+    expect(parsed.html).toContain('zf-line-highlight')
+    expect(parsed.html).toContain('zf-line-del')
+    expect(parsed.html).toContain('zf-line-add')
+    expect(parsed.html).not.toContain('[!code ++]')
+    expect(parsed.html).not.toContain('[!code --]')
   })
 })

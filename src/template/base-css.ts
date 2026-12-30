@@ -137,25 +137,36 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 5px 12px;
   background: var(--zf-pre-header-bg);
   border-bottom: 1px solid var(--zf-border);
   font-family: var(--zf-font-mono);
   font-size: 11px;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--zf-muted);
+}
+.zf-codeblock-title {
+  font-weight: 600;
+  color: var(--zf-fg);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.zf-codeblock-lang {
+  text-transform: uppercase;
+  margin-left: auto;
 }
 .zf-codeblock pre {
   margin: 0;
-  padding: 13px 15px;
+  padding: 13px 0;
   background: transparent !important;
   font-size: 0.85em;
   line-height: 1.55;
   overflow: hidden;
 }
 .zf-codeblock pre code {
-  display: block;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   background: transparent;
   color: inherit;
@@ -164,6 +175,58 @@ html, body {
   white-space: var(--zf-code-white-space, pre-wrap);
   overflow-wrap: var(--zf-code-overflow-wrap, anywhere);
   word-break: var(--zf-code-word-break, break-word);
+}
+.zf-codeblock pre code .line {
+  display: block;
+  min-height: 1.55em;
+  padding: 0 15px;
+}
+.zf-codeblock--numbered pre code .line {
+  position: relative;
+  padding-left: 3.6em;
+}
+.zf-codeblock--numbered pre code .line::before {
+  content: attr(data-line);
+  position: absolute;
+  left: 0;
+  width: 2.8em;
+  text-align: right;
+  color: var(--zf-muted);
+  opacity: 0.65;
+  user-select: none;
+}
+.zf-codeblock pre code .line.zf-line-highlight {
+  background: color-mix(in srgb, var(--zf-accent) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--zf-accent);
+}
+.zf-codeblock pre code .line.zf-line-add {
+  background: rgba(16, 185, 129, 0.16);
+  box-shadow: inset 3px 0 0 #10b981;
+}
+.zf-codeblock pre code .line.zf-line-del {
+  background: rgba(239, 68, 68, 0.16);
+  box-shadow: inset 3px 0 0 #ef4444;
+}
+
+.zf-prose dl {
+  display: block;
+  margin: 0 0 1em;
+}
+.zf-prose dt {
+  display: block;
+  font-weight: 650;
+  color: var(--zf-fg);
+  margin-top: 0.6em;
+}
+.zf-prose dt:first-child {
+  margin-top: 0;
+}
+.zf-prose dd {
+  display: block;
+  margin: 0.2em 0 0.55em 1.25em;
+  padding-left: 0.75em;
+  border-left: 2px solid var(--zf-border);
+  color: var(--zf-fg);
 }
 
 .zf-prose table {
@@ -180,7 +243,7 @@ html, body {
   text-align: left;
   vertical-align: top;
   overflow-wrap: break-word;
-  word-break: break-word;
+  word-break: normal;
 }
 
 .zf-prose img {
