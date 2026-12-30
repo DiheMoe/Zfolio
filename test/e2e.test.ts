@@ -1,6 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import pino from 'pino'
 import { chromium } from 'playwright-core'
 import sharp from 'sharp'
@@ -15,27 +13,11 @@ import { BrowserPool } from '../src/renderer/pool.js'
 import { createHttpServer } from '../src/server/http.js'
 import { VIRTUAL_ASSET_ORIGIN } from '../src/template/composer.js'
 import { TemplateRegistry } from '../src/template/loader.js'
+import { resolveChromiumPath } from './helpers/chromium.js'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const TINY_PNG_DATA_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-
-function resolveChromiumPath(): string | undefined {
-  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
-    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
-  }
-  const cacheDir = join(homedir(), '.cache', 'ms-playwright')
-  if (!existsSync(cacheDir)) return undefined
-  const shells = readdirSync(cacheDir)
-    .filter((name) => name.startsWith('chromium_headless_shell-'))
-    .sort()
-    .reverse()
-  for (const dir of shells) {
-    const candidate = join(cacheDir, dir, 'chrome-headless-shell-linux64', 'chrome-headless-shell')
-    if (existsSync(candidate)) return candidate
-  }
-  return undefined
-}
 
 describe('HTTP API and Playwright rendering E2E', () => {
   const templates = new TemplateRegistry(resolve(process.cwd(), 'templates'))

@@ -51,8 +51,11 @@ export class AssetStore {
 
   resolve(pathname: string): StaticAsset | null {
     if (pathname.startsWith('/assets/fonts/') && this.fonts) {
-      const file = decodeURIComponent(basename(pathname))
-      return this.fonts.resolve(file)
+      try {
+        return this.fonts.resolve(decodeURIComponent(basename(pathname)))
+      } catch {
+        return null
+      }
     }
     if (pathname === '/assets/katex/katex.min.css') {
       return this.getKatexCss()

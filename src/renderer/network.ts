@@ -47,6 +47,16 @@ function decodeInlineAsset(raw: string): { body: Buffer; contentType: string } {
   }
 }
 
+const MIME_TYPE_RE = /^[\w.+-]+\/[\w.+-]+$/
+
+/** 含非法字符的响应头会被 Chromium 拒绝，而 Playwright 会吞掉该错误，使请求一直悬挂到渲染超时。 */
+function assertMimeType(contentType: string): string {
+  if (!MIME_TYPE_RE.test(contentType)) {
+    throw new Error('资源的 Content-Type 不合法')
+  }
+  return contentType
+}
+
 function fulfillFallbackImage(route: Route): Promise<void> {
   return route.fulfill({
     status: 200,
@@ -66,7 +76,7 @@ export function createRouteHandler(
   policy: NetworkPolicy,
   remoteImageCache?: ByteLruCache<RemoteImagePayload>,
 ): (route: Route) => Promise<void> {
-  return async (route: Route) => {
+  const handle = async (route: Route): Promise<void> => {
     const request = route.request()
     const urlStr = request.url()
 
@@ -101,14 +111,8 @@ export function createRouteHandler(
         }
         rest = rest.slice(expectedPrefix.length)
       }
-      let key: string
-      try {
-        key = decodeURIComponent(rest)
-      } catch {
-        await fulfillFallbackImage(route)
-        return
-      }
-      const raw = inlineRef.current[key]
+      const key = decodeURIComponent(rest)
+      const raw = Object.hasOwn(inlineRef.current, key) ? inlineRef.current[key] : undefined
       if (!raw) {
         await fulfillFallbackImage(route)
         return
@@ -116,7 +120,7 @@ export function createRouteHandler(
       const decoded = decodeInlineAsset(raw)
       await route.fulfill({
         status: 200,
-        contentType: decoded.contentType,
+        contentType: assertMimeType(decoded.contentType),
         headers: { 'Cache-Control': 'no-store' },
         body: decoded.body,
       })
@@ -133,18 +137,23 @@ export function createRouteHandler(
       return
     }
 
+    const fetched = remoteImageCache
+      ? (await remoteImageCache.getOrCompute(urlStr, () => fetchSafeRemoteImage(urlStr, policy)))
+          .value
+      : await fetchSafeRemoteImage(urlStr, policy)
+    await route.fulfill({
+      status: 200,
+      contentType: assertMimeType(fetched.contentType),
+      body: fetched.body,
+    })
+  }
+
+  // 这里抛出的异常没有调用方接收，会成为未处理的 rejection 并终止整个进程，因此必须全部兜住。
+  return async (route: Route) => {
     try {
-      const fetched = remoteImageCache
-        ? (await remoteImageCache.getOrCompute(urlStr, () => fetchSafeRemoteImage(urlStr, policy)))
-            .value
-        : await fetchSafeRemoteImage(urlStr, policy)
-      await route.fulfill({
-        status: 200,
-        contentType: fetched.contentType,
-        body: fetched.body,
-      })
+      await handle(route)
     } catch {
-      await fulfillFallbackImage(route)
+      await fulfillFallbackImage(route).catch(() => {})
     }
   }
 }

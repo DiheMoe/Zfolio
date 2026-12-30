@@ -121,7 +121,9 @@ export async function createHttpServer(deps: HttpServerDeps): Promise<FastifyIns
   if (deps.apiKey) {
     const expectedKey = deps.apiKey
     app.addHook('onRequest', async (req) => {
-      if (!req.url.startsWith('/v1/')) return
+      // 必须按匹配到的路由判断：req.url 是未解码的原始值，/%761/render 或绝对形式的 URL 会绕过前缀比较。
+      const path = req.routeOptions.url ?? req.url
+      if (!path.startsWith('/v1/')) return
       if (!bearerMatches(req.headers.authorization, expectedKey)) {
         throw unauthorized()
       }
