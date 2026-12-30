@@ -1,3 +1,4 @@
+import { CODE_COLOR_FIXES } from '../domain/palettes.js'
 import type { BundledLanguage, Highlighter } from 'shiki'
 import { escapeHtml } from '../domain/html-escape.js'
 
@@ -142,6 +143,7 @@ export function renderMarkdownCodeBlock(
   const rendered = hl.codeToHtml(cleanedCode, {
     lang: resolvedLang as BundledLanguage,
     theme: shikiTheme,
+    colorReplacements: CODE_COLOR_FIXES[shikiTheme],
     transformers: [
       {
         name: 'zfolio:codeblock-meta',

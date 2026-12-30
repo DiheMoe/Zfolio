@@ -215,6 +215,18 @@ const PALETTE_LIST: readonly PaletteDefinition[] = [
   },
 ]
 
+/**
+ * 部分 Shiki 主题的注释等颜色放到配色的代码底色上几乎看不清，这里按主题替换为对比度不低于 4.5:1 的近似色。
+ * 仅用于 Markdown 代码块；CodeSnap 的主题由调用方明确指定，保持原样。
+ */
+export const CODE_COLOR_FIXES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'min-light': { '#c2c3c5': '#5f6e84', '#ff9800': '#b04a07' },
+  'github-dark': { '#6a737d': '#8b949e' },
+  'catppuccin-macchiato': { '#6e738d': '#939ab7' },
+  nord: { '#616e88': '#8a96ad' },
+  'kanagawa-lotus': { '#d9a594': '#a3503a' },
+}
+
 const PALETTE_MAP = new Map<string, PaletteDefinition>(
   PALETTE_LIST.map((palette) => [palette.name, palette]),
 )

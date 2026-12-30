@@ -50,12 +50,13 @@ html, body {
   overflow-wrap: break-word;
 }
 
-.zf-prose > *:first-child { margin-top: 0; }
-.zf-prose > *:last-child { margin-bottom: 0; }
+/* 带上 #zf-root 才能压过各模板的 ".zf-xxx .zf-prose h1 / p" 边距规则，否则容器首尾会多出空白。 */
+#zf-root .zf-prose > :first-child { margin-top: 0; }
+#zf-root .zf-prose > :last-child { margin-bottom: 0; }
 .zf-prose > .zf-page-first { margin-top: 0 !important; }
 .zf-prose > .zf-page-last { margin-bottom: 0 !important; }
-.zf-prose blockquote > :first-child { margin-top: 0; }
-.zf-prose blockquote > :last-child { margin-bottom: 0; }
+#zf-root .zf-prose blockquote > :first-child { margin-top: 0; }
+#zf-root .zf-prose blockquote > :last-child { margin-bottom: 0; }
 
 .zf-prose p { margin: 0 0 0.85em; }
 .zf-prose ul, .zf-prose ol { margin: 0 0 0.9em; padding-left: 1.75em; }
@@ -124,6 +125,10 @@ html, body {
   color: var(--zf-code-fg);
   border-radius: 5px;
   overflow-wrap: anywhere;
+}
+.zf-prose code, .zf-prose mark {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .zf-codeblock {
@@ -283,8 +288,8 @@ html, body {
   margin-bottom: 5px;
 }
 .zf-callout-title svg { flex-shrink: 0; }
-.zf-callout-body > :first-child { margin-top: 0; }
-.zf-callout-body > :last-child { margin-bottom: 0; }
+#zf-root .zf-callout-body > :first-child { margin-top: 0; }
+#zf-root .zf-callout-body > :last-child { margin-bottom: 0; }
 
 .zf-details {
   display: block;
@@ -311,8 +316,8 @@ html, body {
 .zf-details-body {
   padding: 11px 14px;
 }
-.zf-details-body > :first-child { margin-top: 0; }
-.zf-details-body > :last-child { margin-bottom: 0; }
+#zf-root .zf-details-body > :first-child { margin-top: 0; }
+#zf-root .zf-details-body > :last-child { margin-bottom: 0; }
 
 .zf-diagram {
   margin: 0 0 1em;

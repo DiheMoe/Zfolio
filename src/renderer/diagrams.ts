@@ -1,14 +1,40 @@
 import type { Page } from 'playwright-core'
 import type { MarkdownFeatures, PaletteDefinition } from '../domain/types.js'
 import { ECHARTS_CLASS, MERMAID_CLASS } from '../markdown/parser.js'
+import {
+  buildChartColors,
+  buildEchartsTheme,
+  buildMermaidTheme,
+  type DiagramThemeInput,
+} from './diagram-theme.js'
 
-const DEFAULT_FALLBACK_CHART_COLORS = [
-  '#0ea5e9',
-  '#10b981',
-  '#f59e0b',
-  '#ec4899',
-  '#8b5cf6',
-] as const
+/** 读取页面实际使用的正文字体，并把任意 CSS 颜色写法的强调色解析为 #rrggbb。 */
+async function resolvePageStyle(
+  page: Page,
+  accentColor: string,
+  fallbackAccent: string,
+): Promise<{ accent: string; fontFamily: string }> {
+  return page.evaluate(
+    ({ color, fallback }) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+      // 无法识别的颜色会被忽略，此时保留主题自带的强调色。
+      ctx.fillStyle = fallback
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      const [r = 0, g = 0, b = 0, a = 255] = ctx.getImageData(0, 0, 1, 1).data
+      const hex = `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+      return {
+        accent: a < 255 ? fallback : hex,
+        fontFamily:
+          getComputedStyle(document.documentElement).getPropertyValue('--zf-font-sans').trim() ||
+          'sans-serif',
+      }
+    },
+    { color: accentColor, fallback: fallbackAccent },
+  )
+}
 
 export async function hydrateDiagrams(
   page: Page,
@@ -16,9 +42,16 @@ export async function hydrateDiagrams(
   palette: PaletteDefinition,
   accentColor: string,
 ): Promise<void> {
+  const { accent, fontFamily } = await resolvePageStyle(page, accentColor, palette.tokens.accent)
+  const chartColors =
+    accentColor === palette.tokens.accent && palette.chartColors
+      ? palette.chartColors
+      : buildChartColors(accent)
+  const themeInput: DiagramThemeInput = { palette, accent, chartColors, fontFamily }
+
   if (features.mermaid) {
     await page.evaluate(
-      async ({ selector, mermaidTheme }) => {
+      async ({ selector, themeVariables, themeCSS, fallbackTheme, font }) => {
         const g = globalThis as unknown as {
           mermaid?: {
             initialize: (cfg: Record<string, unknown>) => void
@@ -26,52 +59,60 @@ export async function hydrateDiagrams(
           }
         }
         if (!g.mermaid) return
-        g.mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          suppressErrorRendering: true,
-          theme: mermaidTheme,
-          fontFamily: 'sans-serif',
-          flowchart: { htmlLabels: false, useMaxWidth: true, padding: 16 },
-        })
         const blocks = Array.from(document.querySelectorAll<HTMLPreElement>(selector))
-        await Promise.all(
-          blocks.map(async (pre, idx) => {
-            const id = `zf-mermaid-${idx}`
-            const src = pre.textContent ?? ''
-            try {
-              const out = await g.mermaid!.render(id, src)
-              const box = document.createElement('div')
-              box.className = 'zf-mermaid-rendered'
-              box.innerHTML = out.svg
-              pre.replaceWith(box)
-            } catch {
-              // 语法错误时清理 Mermaid 可能挂载到 body 的临时节点，保留原始代码块降级。
-              document.getElementById(id)?.remove()
-              document.getElementById(`d${id}`)?.remove()
-            }
-          }),
-        )
+        for (const [idx, pre] of blocks.entries()) {
+          const id = `zf-mermaid-${idx}`
+          const src = pre.textContent ?? ''
+          // 作者在 init 指令或 front matter 中自行指定主题时尊重其选择，不叠加页面配色。
+          const frontMatter = /^\s*---[ \t]*\n([\s\S]*?)\n---/.exec(src)?.[1] ?? ''
+          const ownTheme =
+            /%%\{\s*init(?:ialize)?\s*:[^%]*\btheme/.test(src) || /\btheme(?:Variables)?\s*:/.test(frontMatter)
+          g.mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            suppressErrorRendering: true,
+            fontFamily: font,
+            flowchart: { htmlLabels: false, useMaxWidth: true, padding: 16 },
+            ...(ownTheme
+              ? { theme: fallbackTheme }
+              : {
+                  theme: 'base',
+                  themeVariables,
+                  themeCSS,
+                }),
+          })
+          try {
+            const out = await g.mermaid.render(id, src)
+            const box = document.createElement('div')
+            box.className = 'zf-mermaid-rendered'
+            box.innerHTML = out.svg
+            pre.replaceWith(box)
+          } catch {
+            // 语法错误时清理 Mermaid 可能挂载到 body 的临时节点，保留原始代码块降级。
+            document.getElementById(id)?.remove()
+            document.getElementById(`d${id}`)?.remove()
+          }
+        }
       },
-      { selector: `pre.${MERMAID_CLASS}`, mermaidTheme: palette.mermaidTheme },
+      {
+        selector: `pre.${MERMAID_CLASS}`,
+        themeVariables: buildMermaidTheme(themeInput),
+        // 连线标签用卡片底色完整遮住线条，默认的半透明色块会让线从文字后面透出来。
+        themeCSS: `.edgeLabel rect, .edgeLabel .background { opacity: 1; fill: ${palette.tokens.surfaceMuted} !important; }`,
+        fallbackTheme: palette.mermaidTheme,
+        font: fontFamily,
+      },
     )
   }
 
   if (features.echarts) {
-    const chartColors =
-      accentColor !== palette.tokens.accent
-        ? [accentColor, ...DEFAULT_FALLBACK_CHART_COLORS]
-        : palette.chartColors
-          ? [...palette.chartColors]
-          : [accentColor, ...DEFAULT_FALLBACK_CHART_COLORS]
-
     await page.evaluate(
-      ({ selector, isDark, fg, colors }) => {
+      ({ selector, theme }) => {
         const g = globalThis as unknown as {
           echarts?: {
             init: (
               el: HTMLElement,
-              theme?: string,
+              theme?: string | Record<string, unknown>,
               opts?: { renderer: 'svg'; width: number; height: number },
             ) => { setOption: (opt: Record<string, unknown>) => void; dispose: () => void }
           }
@@ -106,23 +147,54 @@ export async function hydrateDiagrams(
             container.style.height = `${requestedHeight}px`
             pre.replaceWith(container)
 
-            chart = g.echarts.init(container, isDark ? 'dark' : undefined, {
+            chart = g.echarts.init(container, theme, {
               renderer: 'svg',
               width: availableWidth,
               height: requestedHeight,
             })
 
-            const mergedOption: Record<string, unknown> = {
-              backgroundColor: 'transparent',
-              color: colors,
-              textStyle: { color: fg },
-              ...option,
-              animation: false,
+            // ECharts 默认在四周固定留白 60px / 10%，坐标轴图会显得下方空一大截；未自定义时按内容收紧。
+            const hasAxes = option.xAxis !== undefined || option.yAxis !== undefined
+            if (hasAxes && option.grid === undefined) {
+              const xAxis = [option.xAxis].flat()[0] as Record<string, unknown> | undefined
+              const yAxis = [option.yAxis].flat()[0] as Record<string, unknown> | undefined
+              const legend = [option.legend].flat()[0] as Record<string, unknown> | undefined
+              const series = [option.series].flat() as (Record<string, unknown> | undefined)[]
+              const legendAtBottom =
+                legend !== undefined && (legend.bottom !== undefined || legend.top === 'bottom')
+              const sideComponents =
+                option.visualMap !== undefined ||
+                option.timeline !== undefined ||
+                legend?.orient === 'vertical'
+              const xNameInline = ['middle', 'center'].includes(String(xAxis?.nameLocation))
+              const needsRightRoom =
+                (xAxis?.name && !xNameInline) ||
+                series.some((item) => item?.markLine !== undefined || item?.endLabel !== undefined)
+              // 数值轴的末位刻度以坐标轴端点居中，一半文字会伸到绘图区外。
+              const lastLabelOverhangs =
+                (xAxis?.type !== undefined && xAxis.type !== 'category') || xAxis?.boundaryGap === false
+              const hasTopRow = option.title !== undefined || (legend !== undefined && !legendAtBottom)
+              if (!sideComponents) {
+                option.grid = {
+                  containLabel: true,
+                  left:
+                    yAxis?.name && ['middle', 'center'].includes(String(yAxis.nameLocation))
+                      ? 36
+                      : xAxis?.boundaryGap === false
+                        ? 24
+                        : 6,
+                  right: needsRightRoom ? 60 : lastLabelOverhangs ? 40 : 16,
+                  top: (hasTopRow ? 56 : 20) + (yAxis?.name ? 18 : 0),
+                  bottom:
+                    option.dataZoom !== undefined
+                      ? 60
+                      : legendAtBottom || (xAxis?.name && xNameInline)
+                        ? 40
+                        : 8,
+                }
+              }
             }
-            if (isDark && !mergedOption.darkMode) {
-              mergedOption.darkMode = true
-            }
-            chart.setOption(mergedOption)
+            chart.setOption({ ...option, animation: false })
 
             const hasGraphics = Boolean(
               container.querySelector(
@@ -147,12 +219,7 @@ export async function hydrateDiagrams(
           }
         }
       },
-      {
-        selector: `pre.${ECHARTS_CLASS}`,
-        isDark: palette.isDark,
-        fg: palette.tokens.fg,
-        colors: chartColors,
-      },
+      { selector: `pre.${ECHARTS_CLASS}`, theme: buildEchartsTheme(themeInput) },
     )
   }
 }
