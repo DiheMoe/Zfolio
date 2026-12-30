@@ -62,19 +62,24 @@ export interface RenderEnv {
 
 const SPECIAL_FENCE_LANGS = new Set(['mermaid', 'echarts', 'chart', 'svg', 'math'])
 
-function collectFenceLangsFromTokens(tokens: readonly Token[], langs = new Set<string>()): string[] {
+interface FenceCode {
+  lang: string
+  code: string
+}
+
+function collectFences(tokens: readonly Token[], fences: FenceCode[] = []): FenceCode[] {
   for (const token of tokens) {
     if (token.type === 'fence' && token.info) {
       const lang = parseFenceMeta(token.info).lang
       if (lang && !SPECIAL_FENCE_LANGS.has(lang)) {
-        langs.add(lang)
+        fences.push({ lang, code: token.content })
       }
     }
     if (token.children && token.children.length > 0) {
-      collectFenceLangsFromTokens(token.children, langs)
+      collectFences(token.children, fences)
     }
   }
-  return [...langs]
+  return fences
 }
 
 export class MarkdownPipeline {
@@ -112,10 +117,9 @@ export class MarkdownPipeline {
       shikiTheme,
     }
     const tokens = md.parse(markdown, env)
-    const fenceLangs = collectFenceLangsFromTokens(tokens)
-    if (fenceLangs.length > 0) {
-      await Promise.all(fenceLangs.map((lang) => this.highlighter.ensureLang(lang)))
-    }
+    await Promise.all(
+      collectFences(tokens).map(({ lang, code }) => this.highlighter.ensureLangsForCode(lang, code)),
+    )
     const html = md.renderer.render(tokens, md.options, env)
     if (html.includes('class="katex')) {
       env.features.math = true

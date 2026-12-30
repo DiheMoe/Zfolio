@@ -10,12 +10,18 @@ export interface FenceMeta {
 }
 
 const MAX_HIGHLIGHT_LINE = 10_000
+const MAX_HIGHLIGHT_RANGES = 200
+// 仅含数字、逗号、连字符的花括号才是行号区间；排除内层 { 以保证线性匹配。
+const LINE_RANGE_RE = /\{([\d\s,-]+)\}(:?)/g
+const TITLE_RE = /title=(?:"([^"]+)"|'([^']+)'|([^\s]+))/
+const LINE_NUMBERS_RE = /(?:^|\s)(?:showLineNumbers|lineNumbers|linenos)(?:=(\d+))?(?=\s|$)/i
 const ANNOTATION_RE = /(?:(?:\/\/|#|;|--)\s*\[!code\s+(\+\+|--|highlight|hl)\]|\/\*\s*\[!code\s+(\+\+|--|highlight|hl)\]\s*\*\/)\s*$/
 
-function parseLineRangeExpr(expr: string, out: Set<number>): void {
-  for (const rawPart of expr.split(',')) {
-    const part = rawPart.trim()
-    const match = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(part)
+function parseLineRanges(exprs: readonly string[]): Set<number> {
+  const out = new Set<number>()
+  const parts = exprs.join(',').split(',', MAX_HIGHLIGHT_RANGES)
+  for (const rawPart of parts) {
+    const match = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(rawPart.trim())
     if (!match?.[1]) continue
     const start = Number.parseInt(match[1], 10)
     const end = match[2] ? Number.parseInt(match[2], 10) : start
@@ -25,60 +31,49 @@ function parseLineRangeExpr(expr: string, out: Set<number>): void {
       out.add(n)
     }
   }
+  return out
 }
 
 export function parseFenceMeta(rawInfo: string): FenceMeta {
-  const info = rawInfo.trim()
-  if (!info) {
-    return { lang: '', highlightLines: new Set(), showLineNumbers: false, startLine: 1 }
-  }
-
-  const firstToken = info.split(/\s+/)[0] ?? ''
-  let rest = info.slice(firstToken.length)
-  let lang = firstToken.toLowerCase()
-  let showLineNumbers = false
-  let startLine = 1
-
-  const colonIdx = lang.indexOf(':')
-  if (colonIdx !== -1) {
-    const suffix = lang.slice(colonIdx + 1)
-    lang = lang.slice(0, colonIdx)
-    const lnMatch = /^line-numbers(?:=(\d+))?$/.exec(suffix)
-    if (lnMatch) {
-      showLineNumbers = true
-      if (lnMatch[1]) startLine = Math.max(1, Number.parseInt(lnMatch[1], 10))
-    }
-  }
-
-  const braceInLang = /^([a-z0-9_+#.-]+)\{([^}]+)\}$/.exec(lang)
-  const highlightLines = new Set<number>()
-  if (braceInLang?.[1] && braceInLang[2]) {
-    lang = braceInLang[1]
-    parseLineRangeExpr(braceInLang[2], highlightLines)
-  }
-
-  for (const braceMatch of rest.matchAll(/\{([^}]+)\}/g)) {
-    if (braceMatch[1]) {
-      parseLineRangeExpr(braceMatch[1], highlightLines)
-    }
-  }
+  let info = rawInfo.trim()
 
   let title: string | undefined
-  const titleMatch = /title=(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(rest)
+  const titleMatch = TITLE_RE.exec(info)
   if (titleMatch) {
     title = (titleMatch[1] ?? titleMatch[2] ?? titleMatch[3])?.trim()
-    rest = rest.replace(titleMatch[0], '')
+    info = `${info.slice(0, titleMatch.index)} ${info.slice(titleMatch.index + titleMatch[0].length)}`
   }
 
-  const showLnMatch = /(?:^|\s)(?:showLineNumbers|lineNumbers|linenos)(?:=(\d+))?(?=\s|$)/i.exec(
-    rest,
-  )
-  if (showLnMatch) {
+  const rangeExprs: string[] = []
+  // `ts{1}:line-numbers` 去掉区间后须仍与冒号后缀相连，其余情况用空格隔开相邻标记。
+  info = info
+    .replace(LINE_RANGE_RE, (_full, expr: string, colon: string) => {
+      rangeExprs.push(expr)
+      return colon || ' '
+    })
+    .trim()
+
+  let showLineNumbers = false
+  let startLine = 1
+  const lineNumbersMatch = LINE_NUMBERS_RE.exec(info)
+  if (lineNumbersMatch) {
     showLineNumbers = true
-    if (showLnMatch[1]) startLine = Math.max(1, Number.parseInt(showLnMatch[1], 10))
+    if (lineNumbersMatch[1]) startLine = Math.max(1, Number.parseInt(lineNumbersMatch[1], 10))
+    if (lineNumbersMatch.index === 0) info = ''
   }
 
-  return { lang, title, highlightLines, showLineNumbers, startLine }
+  let lang = (info.split(/\s/, 1)[0] ?? '').toLowerCase()
+  const colonIdx = lang.indexOf(':')
+  if (colonIdx !== -1) {
+    const suffixMatch = /^line-numbers(?:=(\d+))?$/.exec(lang.slice(colonIdx + 1))
+    lang = lang.slice(0, colonIdx)
+    if (suffixMatch) {
+      showLineNumbers = true
+      if (suffixMatch[1]) startLine = Math.max(1, Number.parseInt(suffixMatch[1], 10))
+    }
+  }
+
+  return { lang, title, highlightLines: parseLineRanges(rangeExprs), showLineNumbers, startLine }
 }
 
 interface ExtractedAnnotations {
@@ -107,11 +102,16 @@ function extractCodeAnnotations(
       if (kind === '++') addedLines.add(lineNum)
       else if (kind === '--') removedLines.add(lineNum)
       else highlightedLines.add(lineNum)
-      return line.slice(0, match.index).replace(/[ \t]+$/, '')
+      return line.slice(0, match.index).trimEnd()
     }
     if (lang === 'diff') {
-      if (line.startsWith('+') && !line.startsWith('+++')) addedLines.add(lineNum)
-      else if (line.startsWith('-') && !line.startsWith('---')) removedLines.add(lineNum)
+      // `---` 与 `+++` 只有成对相邻出现时才是文件头，单独出现则是内容以 -- / ++ 开头的增删行。
+      const isFileHeader =
+        (line.startsWith('---') && lines[idx + 1]?.startsWith('+++')) ||
+        (line.startsWith('+++') && lines[idx - 1]?.startsWith('---'))
+      if (isFileHeader) return line
+      if (line.startsWith('+')) addedLines.add(lineNum)
+      else if (line.startsWith('-')) removedLines.add(lineNum)
     }
     return line
   })

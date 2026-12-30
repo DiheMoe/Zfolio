@@ -82,58 +82,90 @@ export function readOpenTag(src: string, start: number, limit: number): ParsedOp
   return null
 }
 
-export function findSvgEnd(src: string, startPos: number, endPos: number): number {
-  const firstOpen = readOpenTag(src, startPos, endPos)
-  if (!firstOpen || firstOpen.name.toLowerCase() !== 'svg') return -1
-  if (firstOpen.selfClosing) return firstOpen.endPos
+// 正常文档几乎只会扫描一遍；此上限用于兜底，保证任何构造的输入都不会退化为平方级扫描。
+const MAX_SCAN_PASSES = 64
 
-  let depth = 1
-  let pos = firstOpen.endPos
+/**
+ * 在同一段文本上查询 <svg> 的结束位置。
+ * 一次扫描会用栈记下途中所有 <svg> 的配对结果，之后查询其中任何一个都直接命中。
+ */
+export class SvgEndFinder {
+  private readonly src: string
+  private readonly endsByLimit = new Map<number, Map<number, number>>()
+  private readonly nextIndex = new Map<string, { from: number; index: number }>()
+  private remainingChars: number
 
-  while (pos < endPos) {
-    const lt = src.indexOf('<', pos)
-    if (lt === -1 || lt >= endPos) return -1
-
-    if (src.startsWith('<!--', lt)) {
-      const endComment = src.indexOf('-->', lt + 4)
-      if (endComment === -1 || endComment + 3 > endPos) return -1
-      pos = endComment + 3
-      continue
-    }
-
-    if (src.startsWith('<![CDATA[', lt)) {
-      const endCdata = src.indexOf(']]>', lt + 9)
-      if (endCdata === -1 || endCdata + 3 > endPos) return -1
-      pos = endCdata + 3
-      continue
-    }
-
-    if (src.startsWith('</', lt)) {
-      const gt = src.indexOf('>', lt + 2)
-      if (gt === -1 || gt >= endPos) return -1
-      if (src.slice(lt + 2, gt).trim().toLowerCase() === 'svg') {
-        depth--
-        pos = gt + 1
-        if (depth === 0) return pos
-        continue
-      }
-      pos = gt + 1
-      continue
-    }
-
-    const nestedOpen = readOpenTag(src, lt, endPos)
-    if (nestedOpen) {
-      if (nestedOpen.name.toLowerCase() === 'svg' && !nestedOpen.selfClosing) {
-        depth++
-      }
-      pos = nestedOpen.endPos
-      continue
-    }
-
-    pos = lt + 1
+  constructor(src: string) {
+    this.src = src
+    this.remainingChars = src.length * MAX_SCAN_PASSES
   }
 
-  return -1
+  /** 返回 start 处 <svg> 对应闭合标签之后的下标；未闭合或超出 limit 时返回 -1。 */
+  find(start: number, limit: number): number {
+    let ends = this.endsByLimit.get(limit)
+    if (!ends) {
+      ends = new Map()
+      this.endsByLimit.set(limit, ends)
+    }
+    const known = ends.get(start)
+    if (known !== undefined) return known
+    if (this.remainingChars <= 0) return -1
+    const stoppedAt = this.scan(start, limit, ends)
+    this.remainingChars -= stoppedAt - start
+    const end = ends.get(start) ?? -1
+    ends.set(start, end)
+    return end
+  }
+
+  private indexOf(needle: string, from: number): number {
+    const cached = this.nextIndex.get(needle)
+    if (cached && from >= cached.from && from <= cached.index) return cached.index
+    const found = this.src.indexOf(needle, from)
+    const index = found === -1 ? Number.POSITIVE_INFINITY : found
+    this.nextIndex.set(needle, { from, index })
+    return index
+  }
+
+  private scan(start: number, limit: number, ends: Map<number, number>): number {
+    const { src } = this
+    const openStack: number[] = []
+    let pos = start
+
+    while (pos < limit) {
+      const lt = this.indexOf('<', pos)
+      if (lt >= limit) break
+
+      if (src.startsWith('<!--', lt)) {
+        pos = this.indexOf('-->', lt + 4) + 3
+        continue
+      }
+      if (src.startsWith('<![CDATA[', lt)) {
+        pos = this.indexOf(']]>', lt + 9) + 3
+        continue
+      }
+      if (src.startsWith('</', lt)) {
+        const gt = this.indexOf('>', lt + 2)
+        if (gt >= limit) break
+        pos = gt + 1
+        if (src.slice(lt + 2, gt).trim().toLowerCase() === 'svg') {
+          ends.set(openStack.pop()!, pos)
+          if (openStack.length === 0) return pos
+        }
+        continue
+      }
+
+      const open = readOpenTag(src, lt, limit)
+      pos = open ? open.endPos : lt + 1
+      if (open?.name.toLowerCase() === 'svg') {
+        if (open.selfClosing) ends.set(lt, pos)
+        else openStack.push(lt)
+      }
+      if (openStack.length === 0) return pos
+    }
+
+    for (const unclosed of openStack) ends.set(unclosed, -1)
+    return limit
+  }
 }
 
 function skipSvgPreamble(src: string, start: number, limit: number): number {
@@ -210,7 +242,7 @@ export function extractStandaloneSvg(raw: string): string | null {
   if (!/^<svg(?=[\s/>])/i.test(raw.slice(start, Math.min(raw.length, start + 6)))) {
     return null
   }
-  const end = findSvgEnd(raw, start, raw.length)
+  const end = new SvgEndFinder(raw).find(start, raw.length)
   if (end === -1) return null
   if (!isOnlyWhitespaceOrComments(raw, end, raw.length)) return null
   return raw.slice(start, end)

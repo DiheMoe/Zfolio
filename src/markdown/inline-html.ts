@@ -1,7 +1,20 @@
 import type MarkdownIt from 'markdown-it'
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
+import {
+  findContainerClose,
+  lineTextEnd,
+  lineTextStart,
+  SAFE_BLOCK_TAGS,
+} from './container-scan.js'
+import { matchHtmlTag, trailingCloseTagStart } from './html-tag.js'
 
-const VOID_INLINE_RE = /^<(br|wbr)\s*\/?>/i
-const HR_BLOCK_RE = /^<hr(?:\s+([^<>]*?))?\s*\/?>$/i
+/** 内部是块级内容的安全 HTML 容器，分页时可按子块拆分。 */
+export const HTML_BLOCK_CLASS = 'zf-html-block'
+/** 内部只有行内内容的安全 HTML 块，分页时按长段落拆分。 */
+export const HTML_TEXT_CLASS = 'zf-html-text'
+
+const MAX_SAME_LINE_DEPTH = 32
+const VOID_INLINE_TAGS = new Set(['br', 'wbr'])
 
 const SAFE_INLINE_TAGS = new Set([
   'span',
@@ -29,19 +42,6 @@ const SAFE_INLINE_TAGS = new Set([
   'ruby',
   'rt',
   'rp',
-])
-
-const SAFE_BLOCK_TAGS = new Set([
-  'div',
-  'p',
-  'center',
-  'section',
-  'article',
-  'aside',
-  'header',
-  'footer',
-  'figure',
-  'figcaption',
 ])
 
 const SAFE_CSS_PROPERTIES = new Set([
@@ -123,14 +123,37 @@ const SAFE_DISPLAY_VALUES = new Set([
 ])
 
 const SAFE_ALIGN_VALUES = new Set(['left', 'center', 'right', 'justify'])
-const UNSAFE_CSS_VALUE_RE = /(?:url\s*\(|expression\s*\(|@import|javascript:|vbscript:|data:|behavior|-moz-binding|\\|[<>{};])/i
+const UNSAFE_CSS_VALUE_RE = /(?:@import|javascript:|vbscript:|data:|behavior|-moz-binding|\\|[<>{};])/i
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,8}|[a-z]{3,20}|(?:rgb|hsl)a?\([\d.,%\s/]+\))$/i
 
-const INLINE_TAG_RE = /^<(\/?)([a-z][a-z0-9]*)(?:\s+([^<>]*?))?\s*(\/?)>/i
-const BLOCK_OPEN_RE = /^<([a-z][a-z0-9]*)(?:\s+([^<>]*?))?\s*>/i
-const DETAILS_OPEN_RE = /^<details(?:\s+([^<>]*?))?\s*>/i
-const DETAILS_SINGLE_LINE_RE = /^<details(?:\s+[^<>]*?)?\s*>(?:<summary\s*>([\s\S]*?)<\/summary\s*>)?([\s\S]*?)<\/details\s*>$/i
-const SUMMARY_LINE_RE = /^<summary\s*>([\s\S]*?)<\/summary\s*>$/i
+// 用白名单而不是只拦 url(：image-set()、src()、cross-fade() 等同样能引用外部资源。
+const SAFE_CSS_FUNCTIONS = new Set([
+  'rgb',
+  'rgba',
+  'hsl',
+  'hsla',
+  'hwb',
+  'lab',
+  'lch',
+  'oklab',
+  'oklch',
+  'color',
+  'color-mix',
+  'var',
+  'calc',
+  'min',
+  'max',
+  'clamp',
+  'linear-gradient',
+  'radial-gradient',
+  'conic-gradient',
+  'repeating-linear-gradient',
+  'repeating-radial-gradient',
+  'repeating-conic-gradient',
+  'minmax',
+  'repeat',
+  'fit-content',
+])
 
 function escapeAttr(value: string): string {
   return value
@@ -138,6 +161,21 @@ function escapeAttr(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
+}
+
+function usesOnlySafeCssFunctions(value: string): boolean {
+  let prevParen = -1
+  for (let paren = value.indexOf('('); paren !== -1; paren = value.indexOf('(', paren + 1)) {
+    let end = paren
+    while (end > prevParen + 1 && /\s/.test(value[end - 1]!)) end--
+    let start = end
+    while (start > prevParen + 1 && /[\w-]/.test(value[start - 1]!)) start--
+    const name = value.slice(start, end).toLowerCase()
+    // calc() 内允许出现 `(`、`* (`、`- (` 这类纯分组括号。
+    if (/[a-z]/.test(name) && !SAFE_CSS_FUNCTIONS.has(name)) return false
+    prevParen = paren
+  }
+  return true
 }
 
 export function sanitizeSafeCssStyle(raw: string): string {
@@ -149,16 +187,14 @@ export function sanitizeSafeCssStyle(raw: string): string {
     const val = decl.slice(colon + 1).trim()
     if (!prop || !val) continue
     if (!SAFE_CSS_PROPERTIES.has(prop)) continue
-    if (UNSAFE_CSS_VALUE_RE.test(val)) continue
+    if (UNSAFE_CSS_VALUE_RE.test(val) || !usesOnlySafeCssFunctions(val)) continue
     if (prop === 'display' && !SAFE_DISPLAY_VALUES.has(val.toLowerCase())) continue
     safeParts.push(`${prop}: ${val}`)
   }
   return safeParts.join('; ')
 }
 
-function sanitizeTagAttributes(tag: string, rawAttrs: string | undefined): string | null {
-  if (!rawAttrs || !rawAttrs.trim()) return ''
-
+function sanitizeTagAttributes(tag: string, rawAttrs: string): string | null {
   const attrRe = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
   let styleStr = ''
   let extraStyle = ''
@@ -182,6 +218,7 @@ function sanitizeTagAttributes(tag: string, rawAttrs: string | undefined): strin
     }
   }
 
+  if (tag === 'center' && !alignVal && !styleStr.includes('text-align')) alignVal = 'center'
   if (alignVal) {
     extraStyle = extraStyle ? `${extraStyle}; text-align: ${alignVal}` : `text-align: ${alignVal}`
   }
@@ -193,27 +230,134 @@ function sanitizeTagAttributes(tag: string, rawAttrs: string | undefined): strin
   return out
 }
 
-function findClosingTagLine(
-  state: Parameters<Parameters<MarkdownIt['block']['ruler']['before']>[2]>[0],
-  tag: string,
-  startLine: number,
-  endLine: number,
-): number {
-  const openRe = new RegExp(`^<${tag}(?:\\s+[^<>]*?)?\\s*>`, 'i')
-  const closeRe = new RegExp(`^<\\/${tag}\\s*>$`, 'i')
-  let depth = 1
-  for (let line = startLine + 1; line < endLine; line++) {
-    const pos = state.bMarks[line]! + state.tShift[line]!
-    const max = state.eMarks[line]!
-    const trimmed = state.src.slice(pos, max).trim()
-    if (openRe.test(trimmed) && !closeRe.test(trimmed) && !new RegExp(`<\\/${tag}\\s*>$`, 'i').test(trimmed)) {
-      depth++
-    } else if (closeRe.test(trimmed)) {
-      depth--
-      if (depth === 0) return line
+interface BlockPiece {
+  type: 'open'
+  tag: string
+  attrs: string
+  hasBlocks: boolean
+  hasText: boolean
+}
+
+type SameLinePiece = BlockPiece | { type: 'close'; open: BlockPiece } | { type: 'text'; content: string }
+
+function newBlockPiece(tag: string, attrs: string): BlockPiece {
+  return { type: 'open', tag, attrs, hasBlocks: false, hasText: false }
+}
+
+/** 解析写在同一行内的一个或多个（可嵌套的）块级标签；结构不完整或含歧义时返回 null。 */
+function parseSameLineBlocks(line: string): SameLinePiece[] | null {
+  if (line.includes('`')) return null
+  const pieces: SameLinePiece[] = []
+  const stack: BlockPiece[] = []
+  let textStart = 0
+
+  for (let lt = line.indexOf('<'); lt !== -1; ) {
+    const tag = matchHtmlTag(line, lt, line.length)
+    if (!tag || !SAFE_BLOCK_TAGS.has(tag.name)) {
+      lt = line.indexOf('<', lt + 1)
+      continue
     }
+
+    const parent = stack[stack.length - 1]
+    const text = line.slice(textStart, lt).trim()
+    if (text) {
+      if (!parent) return null
+      parent.hasText = true
+      pieces.push({ type: 'text', content: text })
+    }
+
+    if (tag.closing) {
+      if (parent?.tag !== tag.name) return null
+      stack.pop()
+      pieces.push({ type: 'close', open: parent })
+    } else {
+      const attrs = sanitizeTagAttributes(tag.name, tag.attrs)
+      if (attrs === null || tag.selfClosing || stack.length >= MAX_SAME_LINE_DEPTH) return null
+      if (parent) parent.hasBlocks = true
+      const open = newBlockPiece(tag.name, attrs)
+      stack.push(open)
+      pieces.push(open)
+    }
+    textStart = tag.end
+    lt = line.indexOf('<', tag.end)
   }
-  return -1
+
+  if (stack.length > 0 || line.slice(textStart).trim()) return null
+  return pieces
+}
+
+function outputTagFor(piece: BlockPiece): string {
+  // <p> 不能包含块级元素，浏览器会提前闭合外层 <p> 并丢掉它的样式。
+  if (piece.tag === 'center' || (piece.tag === 'p' && piece.hasBlocks)) return 'div'
+  return piece.tag
+}
+
+function pushBlockOpen(state: StateBlock, piece: BlockPiece): void {
+  const tag = outputTagFor(piece)
+  let cls = ''
+  if (piece.hasBlocks && !piece.hasText) cls = ` class="${HTML_BLOCK_CLASS}"`
+  else if (piece.hasText && !piece.hasBlocks) cls = ` class="${HTML_TEXT_CLASS}"`
+  const token = state.push('zf_safe_block_open', tag, 1)
+  token.block = true
+  token.content = `<${tag}${cls}${piece.attrs}>${piece.hasBlocks ? '\n' : ''}`
+}
+
+function pushBlockClose(state: StateBlock, piece: BlockPiece): void {
+  const tag = outputTagFor(piece)
+  const token = state.push('zf_safe_block_close', tag, -1)
+  token.block = true
+  token.content = `</${tag}>\n`
+}
+
+function pushInline(state: StateBlock, content: string): void {
+  const token = state.push('inline', '', 0)
+  token.content = content
+  token.children = []
+}
+
+function tokenizeContainerBody(state: StateBlock, bodyStart: number, closeLine: number): void {
+  const oldParentType = state.parentType
+  const oldLineMax = state.lineMax
+  state.parentType = 'blockquote'
+  state.lineMax = closeLine
+  state.md.block.tokenize(state, bodyStart, closeLine)
+  state.parentType = oldParentType
+  state.lineMax = oldLineMax
+}
+
+function pushDetailsOpen(state: StateBlock, summary: string, startLine: number, endLine: number): void {
+  const openTok = state.push('zf_details_open', 'details', 1)
+  openTok.block = true
+  openTok.map = [startLine, endLine]
+  if (summary) {
+    const sumOpen = state.push('zf_summary_open', 'summary', 1)
+    sumOpen.block = true
+    pushInline(state, summary)
+    const sumClose = state.push('zf_summary_close', 'summary', -1)
+    sumClose.block = true
+  }
+  const bodyOpen = state.push('zf_details_body_open', 'div', 1)
+  bodyOpen.block = true
+}
+
+function pushDetailsClose(state: StateBlock): void {
+  const bodyClose = state.push('zf_details_body_close', 'div', -1)
+  bodyClose.block = true
+  const closeTok = state.push('zf_details_close', 'details', -1)
+  closeTok.block = true
+}
+
+/** 解析开头的 <summary>…</summary>，返回标题与剩余文本。 */
+function splitLeadingSummary(text: string): { summary: string; rest: string } | null {
+  const open = matchHtmlTag(text, 0, text.length)
+  if (open?.name !== 'summary' || open.closing || open.selfClosing || open.attrs) return null
+  const close = /<\/summary\s*>/i.exec(text.slice(open.end))
+  if (!close) return null
+  const closeStart = open.end + close.index
+  return {
+    summary: text.slice(open.end, closeStart).trim(),
+    rest: text.slice(closeStart + close[0].length).trim(),
+  }
 }
 
 export function safeInlineHtmlPlugin(md: MarkdownIt): void {
@@ -221,116 +365,61 @@ export function safeInlineHtmlPlugin(md: MarkdownIt): void {
     'html_block',
     'zfolio_safe_details',
     (state, startLine, endLine, silent) => {
-      const pos = state.bMarks[startLine]! + state.tShift[startLine]!
-      const max = state.eMarks[startLine]!
       if (state.sCount[startLine]! - state.blkIndent >= 4) return false
+      const pos = lineTextStart(state, startLine)
+      const max = lineTextEnd(state, startLine)
+      const tag = matchHtmlTag(state.src, pos, max)
+      if (tag?.name !== 'details' || tag.closing || tag.selfClosing) return false
 
-      const firstLine = state.src.slice(pos, max).trim()
-
-      const singleMatch = DETAILS_SINGLE_LINE_RE.exec(firstLine)
-      if (singleMatch) {
+      const sameLineClose = trailingCloseTagStart(state.src, tag.end, max, 'details')
+      if (sameLineClose !== -1) {
         if (silent) return true
-        const summaryText = singleMatch[1]?.trim() ?? ''
-        const bodyText = singleMatch[2]?.trim() ?? ''
+        const content = state.src.slice(tag.end, sameLineClose).trim()
+        const split = splitLeadingSummary(content)
+        const body = split ? split.rest : content
 
-        const openTok = state.push('zf_details_open', 'details', 1)
-        openTok.block = true
-        openTok.map = [startLine, startLine + 1]
-
-        if (summaryText) {
-          const sumOpen = state.push('zf_summary_open', 'summary', 1)
-          sumOpen.block = true
-          const sumInline = state.push('inline', '', 0)
-          sumInline.content = summaryText
-          sumInline.children = []
-          const sumClose = state.push('zf_summary_close', 'summary', -1)
-          sumClose.block = true
-        }
-
-        const bodyOpen = state.push('zf_details_body_open', 'div', 1)
-        bodyOpen.block = true
-        if (bodyText) {
+        pushDetailsOpen(state, split?.summary ?? '', startLine, startLine + 1)
+        if (body) {
           const pOpen = state.push('paragraph_open', 'p', 1)
           pOpen.block = true
-          const bodyInline = state.push('inline', '', 0)
-          bodyInline.content = bodyText
-          bodyInline.children = []
+          pushInline(state, body)
           const pClose = state.push('paragraph_close', 'p', -1)
           pClose.block = true
         }
-        const bodyClose = state.push('zf_details_body_close', 'div', -1)
-        bodyClose.block = true
-
-        const closeTok = state.push('zf_details_close', 'details', -1)
-        closeTok.block = true
-
+        pushDetailsClose(state)
         state.line = startLine + 1
         return true
       }
 
-      const openMatch = DETAILS_OPEN_RE.exec(firstLine)
-      if (!openMatch) return false
-
-      const afterOpen = firstLine.slice(openMatch[0].length).trim()
-      let summaryText: string | null = null
-      let bodyStartLine = startLine + 1
-
-      if (afterOpen.length > 0) {
-        const inlineSummary = SUMMARY_LINE_RE.exec(afterOpen)
-        if (!inlineSummary) return false
-        summaryText = inlineSummary[1]!.trim()
+      const afterOpen = state.src.slice(tag.end, max).trim()
+      let summary: string | null = null
+      if (afterOpen) {
+        const split = splitLeadingSummary(afterOpen)
+        if (!split || split.rest) return false
+        summary = split.summary
       }
 
-      const closeLine = findClosingTagLine(state, 'details', startLine, endLine)
+      const closeLine = findContainerClose(state, startLine, endLine)
       if (closeLine === -1) return false
+      if (silent) return true
 
-      if (summaryText === null && bodyStartLine < closeLine) {
+      let bodyStartLine = startLine + 1
+      if (summary === null) {
         let probe = bodyStartLine
         while (probe < closeLine && state.isEmpty(probe)) probe++
         if (probe < closeLine) {
-          const pPos = state.bMarks[probe]! + state.tShift[probe]!
-          const pMax = state.eMarks[probe]!
-          const summaryMatch = SUMMARY_LINE_RE.exec(state.src.slice(pPos, pMax).trim())
-          if (summaryMatch) {
-            summaryText = summaryMatch[1]!.trim()
+          const line = state.src.slice(lineTextStart(state, probe), lineTextEnd(state, probe))
+          const split = splitLeadingSummary(line)
+          if (split && !split.rest) {
+            summary = split.summary
             bodyStartLine = probe + 1
           }
         }
       }
 
-      if (silent) return true
-
-      const openTok = state.push('zf_details_open', 'details', 1)
-      openTok.block = true
-      openTok.map = [startLine, closeLine + 1]
-
-      if (summaryText) {
-        const sumOpen = state.push('zf_summary_open', 'summary', 1)
-        sumOpen.block = true
-        const inlineTok = state.push('inline', '', 0)
-        inlineTok.content = summaryText
-        inlineTok.children = []
-        const sumClose = state.push('zf_summary_close', 'summary', -1)
-        sumClose.block = true
-      }
-
-      const bodyOpen = state.push('zf_details_body_open', 'div', 1)
-      bodyOpen.block = true
-
-      const oldParentType = state.parentType
-      const oldLineMax = state.lineMax
-      state.parentType = 'blockquote'
-      state.lineMax = closeLine
-      state.md.block.tokenize(state, bodyStartLine, closeLine)
-      state.parentType = oldParentType
-      state.lineMax = oldLineMax
-
-      const bodyClose = state.push('zf_details_body_close', 'div', -1)
-      bodyClose.block = true
-
-      const closeTok = state.push('zf_details_close', 'details', -1)
-      closeTok.block = true
-
+      pushDetailsOpen(state, summary ?? '', startLine, closeLine + 1)
+      tokenizeContainerBody(state, bodyStartLine, closeLine)
+      pushDetailsClose(state)
       state.line = closeLine + 1
       return true
     },
@@ -341,84 +430,62 @@ export function safeInlineHtmlPlugin(md: MarkdownIt): void {
     'html_block',
     'zfolio_safe_html_block',
     (state, startLine, endLine, silent) => {
-      const pos = state.bMarks[startLine]! + state.tShift[startLine]!
-      const max = state.eMarks[startLine]!
       if (state.sCount[startLine]! - state.blkIndent >= 4) return false
+      const pos = lineTextStart(state, startLine)
+      const max = lineTextEnd(state, startLine)
+      const tag = matchHtmlTag(state.src, pos, max)
+      if (!tag || tag.closing) return false
 
-      const firstLine = state.src.slice(pos, max).trim()
-      if (!firstLine.startsWith('<')) return false
-
-      const hrMatch = HR_BLOCK_RE.exec(firstLine)
-      if (hrMatch) {
-        const safeHrAttrs = sanitizeTagAttributes('hr', hrMatch[1])
-        if (safeHrAttrs === null) return false
+      if (tag.name === 'hr') {
+        if (tag.end !== max) return false
+        const hrAttrs = sanitizeTagAttributes('hr', tag.attrs)
+        if (hrAttrs === null) return false
         if (silent) return true
         const tok = state.push('zf_safe_html_block_raw', '', 0)
         tok.block = true
-        tok.content = `<hr${safeHrAttrs}>\n`
+        tok.content = `<hr${hrAttrs}>\n`
         state.line = startLine + 1
         return true
       }
 
-      const openMatch = BLOCK_OPEN_RE.exec(firstLine)
-      if (!openMatch?.[1]) return false
-      const tag = openMatch[1].toLowerCase()
-      if (!SAFE_BLOCK_TAGS.has(tag)) return false
+      if (!SAFE_BLOCK_TAGS.has(tag.name) || tag.selfClosing) return false
+      const attrs = sanitizeTagAttributes(tag.name, tag.attrs)
+      if (attrs === null) return false
 
-      const safeAttrs = sanitizeTagAttributes(tag, openMatch[2])
-      if (safeAttrs === null) return false
-      const outputTag = tag === 'center' ? 'div' : tag
-      const centerStyle =
-        tag === 'center' && !safeAttrs.includes('text-align')
-          ? safeAttrs
-            ? safeAttrs.replace('style="', 'style="text-align: center; ')
-            : ' style="text-align: center"'
-          : safeAttrs
-
-      const afterOpen = firstLine.slice(openMatch[0].length)
-      const closeTagRe = new RegExp(`<\\/${tag}\\s*>$`, 'i')
-      if (closeTagRe.test(afterOpen)) {
+      const sameLineClose = trailingCloseTagStart(state.src, tag.end, max, tag.name)
+      const sameLinePieces =
+        tag.end < max ? parseSameLineBlocks(state.src.slice(pos, max)) : null
+      if (sameLinePieces || sameLineClose !== -1) {
         if (silent) return true
-        const innerText = afterOpen.replace(closeTagRe, '').trim()
-        const openTok = state.push('zf_safe_block_open', outputTag, 1)
-        openTok.block = true
-        openTok.content = `<${outputTag}${centerStyle}>`
-        if (innerText) {
-          const inlineTok = state.push('inline', '', 0)
-          inlineTok.content = innerText
-          inlineTok.children = []
+        if (sameLinePieces) {
+          for (const piece of sameLinePieces) {
+            if (piece.type === 'open') pushBlockOpen(state, piece)
+            else if (piece.type === 'close') pushBlockClose(state, piece.open)
+            else pushInline(state, piece.content)
+          }
+        } else {
+          const piece = newBlockPiece(tag.name, attrs)
+          const text = state.src.slice(tag.end, sameLineClose).trim()
+          piece.hasText = text.length > 0
+          pushBlockOpen(state, piece)
+          if (text) pushInline(state, text)
+          pushBlockClose(state, piece)
         }
-        const closeTok = state.push('zf_safe_block_close', outputTag, -1)
-        closeTok.block = true
-        closeTok.content = `</${outputTag}>\n`
         state.line = startLine + 1
         return true
       }
 
-      if (afterOpen.trim().length > 0) return false
+      if (tag.end < max) return false
 
-      const closeLine = findClosingTagLine(state, tag, startLine, endLine)
+      const closeLine = findContainerClose(state, startLine, endLine)
       if (closeLine === -1) return false
-
       if (silent) return true
 
-      const openTok = state.push('zf_safe_block_open', outputTag, 1)
-      openTok.block = true
-      openTok.map = [startLine, closeLine + 1]
-      openTok.content = `<${outputTag}${centerStyle}>\n`
-
-      const oldParentType = state.parentType
-      const oldLineMax = state.lineMax
-      state.parentType = 'blockquote'
-      state.lineMax = closeLine
-      state.md.block.tokenize(state, startLine + 1, closeLine)
-      state.parentType = oldParentType
-      state.lineMax = oldLineMax
-
-      const closeTok = state.push('zf_safe_block_close', outputTag, -1)
-      closeTok.block = true
-      closeTok.content = `</${outputTag}>\n`
-
+      const piece = newBlockPiece(tag.name, attrs)
+      piece.hasBlocks = true
+      pushBlockOpen(state, piece)
+      tokenizeContainerBody(state, startLine + 1, closeLine)
+      pushBlockClose(state, piece)
       state.line = closeLine + 1
       return true
     },
@@ -426,46 +493,30 @@ export function safeInlineHtmlPlugin(md: MarkdownIt): void {
   )
 
   md.inline.ruler.before('html_inline', 'zfolio_safe_inline_html', (state, silent) => {
-    const start = state.pos
-    if (state.src.charCodeAt(start) !== 0x3c) return false
+    const tag = matchHtmlTag(state.src, state.pos, state.posMax)
+    if (!tag) return false
 
-    const slice = state.src.slice(start, state.posMax)
-    const voidMatch = VOID_INLINE_RE.exec(slice)
-    if (voidMatch?.[1]) {
+    if (VOID_INLINE_TAGS.has(tag.name) && !tag.closing && !tag.attrs) {
       if (!silent) {
         const token = state.push('zf_safe_html', '', 0)
-        token.content = `<${voidMatch[1].toLowerCase()}>`
+        token.content = `<${tag.name}>`
       }
-      state.pos = start + voidMatch[0].length
+      state.pos = tag.end
       return true
     }
 
-    const tagMatch = INLINE_TAG_RE.exec(slice)
-    if (tagMatch?.[2]) {
-      const isClose = tagMatch[1] === '/'
-      const tag = tagMatch[2].toLowerCase()
-      const rawAttrs = tagMatch[3]
-      const isSelfClose = tagMatch[4] === '/'
+    if (!SAFE_INLINE_TAGS.has(tag.name)) return false
+    if (tag.closing && (tag.attrs || tag.selfClosing)) return false
 
-      if (!SAFE_INLINE_TAGS.has(tag)) return false
-      if (isClose && (rawAttrs || isSelfClose)) return false
-
-      const outputTag = tag === 'font' ? 'span' : tag
-      let safeAttrs = ''
-      if (!isClose) {
-        const sanitized = sanitizeTagAttributes(tag, rawAttrs)
-        if (sanitized === null) return false
-        safeAttrs = sanitized
-      }
-      if (!silent) {
-        const token = state.push('zf_safe_html', '', 0)
-        token.content = isClose ? `</${outputTag}>` : `<${outputTag}${safeAttrs}>`
-      }
-      state.pos = start + tagMatch[0].length
-      return true
+    const safeAttrs = tag.closing ? '' : sanitizeTagAttributes(tag.name, tag.attrs)
+    if (safeAttrs === null) return false
+    if (!silent) {
+      const outputTag = tag.name === 'font' ? 'span' : tag.name
+      const token = state.push('zf_safe_html', '', 0)
+      token.content = tag.closing ? `</${outputTag}>` : `<${outputTag}${safeAttrs}>`
     }
-
-    return false
+    state.pos = tag.end
+    return true
   })
 
   md.renderer.rules.zf_safe_html = (tokens, idx) => tokens[idx]?.content ?? ''

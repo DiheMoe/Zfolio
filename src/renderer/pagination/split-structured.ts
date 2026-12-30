@@ -2,14 +2,18 @@ import type { Page } from 'playwright-core'
 
 // 注意：所有传给 page.evaluate 的回调均不声明具名内部函数，避免 tsx (esbuild keepNames) 注入 __name 辅助调用。
 
-export async function splitOversizedCodeblocks(page: Page, maxBlockBudget: number): Promise<void> {
-  await page.evaluate((budget) => {
-    const prose = document.querySelector<HTMLElement>('#zf-root .zf-prose')
-    if (!prose) return
+export async function splitOversizedCodeblocks(
+  page: Page,
+  scope: string,
+  maxBlockBudget: number,
+): Promise<void> {
+  await page.evaluate(({ scopeSelector, budget }) => {
+    const parent = document.querySelector<HTMLElement>(scopeSelector)
+    if (!parent) return
 
     const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
-    for (const child of Array.from(prose.children) as HTMLElement[]) {
+    for (const child of Array.from(parent.children) as HTMLElement[]) {
       if (!child.classList.contains('zf-codeblock')) continue
       if (child.getBoundingClientRect().height <= budget) continue
 
@@ -86,8 +90,11 @@ export async function splitOversizedCodeblocks(page: Page, maxBlockBudget: numbe
           if (totalGraphemes >= subCount) {
             const graphemesPerSub = Math.max(1, Math.ceil(totalGraphemes / subCount))
             const subHeight = measuredH / subCount
+            // 增删/高亮底色延续到每一段，行号只标在第一段。
+            const lineNumber = lineEl.getAttribute('data-line')
             let currentSub = document.createElement('span')
-            currentSub.className = 'line'
+            currentSub.className = lineEl.className
+            if (lineNumber !== null) currentSub.setAttribute('data-line', lineNumber)
             let currentSubCount = 0
 
             for (const piece of styledPieces) {
@@ -110,7 +117,7 @@ export async function splitOversizedCodeblocks(page: Page, maxBlockBudget: numbe
                 if (currentSubCount >= graphemesPerSub) {
                   normalizedLines.push({ el: currentSub, height: subHeight })
                   currentSub = document.createElement('span')
-                  currentSub.className = 'line'
+                  currentSub.className = lineEl.className
                   currentSubCount = 0
                 }
               }
@@ -167,15 +174,19 @@ export async function splitOversizedCodeblocks(page: Page, maxBlockBudget: numbe
       }
       child.replaceWith(fragment)
     }
-  }, maxBlockBudget)
+  }, { scopeSelector: scope, budget: maxBlockBudget })
 }
 
-export async function splitOversizedLists(page: Page, maxBlockBudget: number): Promise<void> {
-  await page.evaluate((budget) => {
-    const prose = document.querySelector<HTMLElement>('#zf-root .zf-prose')
-    if (!prose) return
+export async function splitOversizedLists(
+  page: Page,
+  scope: string,
+  maxBlockBudget: number,
+): Promise<void> {
+  await page.evaluate(({ scopeSelector, budget }) => {
+    const parent = document.querySelector<HTMLElement>(scopeSelector)
+    if (!parent) return
 
-    for (const child of Array.from(prose.children) as HTMLElement[]) {
+    for (const child of Array.from(parent.children) as HTMLElement[]) {
       if (child.tagName !== 'UL' && child.tagName !== 'OL') continue
       if (child.getBoundingClientRect().height <= budget) continue
 
@@ -225,15 +236,19 @@ export async function splitOversizedLists(page: Page, maxBlockBudget: number): P
       }
       child.replaceWith(fragment)
     }
-  }, maxBlockBudget)
+  }, { scopeSelector: scope, budget: maxBlockBudget })
 }
 
-export async function splitOversizedTables(page: Page, maxBlockBudget: number): Promise<void> {
-  await page.evaluate((budget) => {
-    const prose = document.querySelector<HTMLElement>('#zf-root .zf-prose')
-    if (!prose) return
+export async function splitOversizedTables(
+  page: Page,
+  scope: string,
+  maxBlockBudget: number,
+): Promise<void> {
+  await page.evaluate(({ scopeSelector, budget }) => {
+    const parent = document.querySelector<HTMLElement>(scopeSelector)
+    if (!parent) return
 
-    for (const child of Array.from(prose.children) as HTMLElement[]) {
+    for (const child of Array.from(parent.children) as HTMLElement[]) {
       if (child.tagName !== 'TABLE') continue
       if (child.getBoundingClientRect().height <= budget) continue
 
@@ -294,5 +309,5 @@ export async function splitOversizedTables(page: Page, maxBlockBudget: number): 
       }
       child.replaceWith(fragment)
     }
-  }, maxBlockBudget)
+  }, { scopeSelector: scope, budget: maxBlockBudget })
 }

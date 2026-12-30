@@ -1,6 +1,7 @@
 import type MarkdownIt from 'markdown-it'
 import type Token from 'markdown-it/lib/token.mjs'
 import { escapeHtml } from '../domain/html-escape.js'
+import { ADMONITION_OPEN_RE, findContainerClose } from './container-scan.js'
 
 type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 
@@ -54,21 +55,18 @@ const CALLOUT_ALIASES: Record<string, { kind: CalloutKind; label: string }> = {
 const CALLOUT_HEADER_RE =
   /^\[!(NOTE|INFO|ABSTRACT|SUMMARY|TIP|SUCCESS|IMPORTANT|WARNING|CAUTION|DANGER|ERROR)\](?:[ \t]+([^\n]+))?(?:\n|$)/i
 
-const ADMONITION_OPEN_RE =
-  /^(:{3,})[ \t]*(note|info|abstract|summary|tip|success|important|warning|caution|danger|error|details)(?:[ \t]+([^\n]+))?[ \t]*$/i
-
-function findClosingBlockquote(tokens: Token[], openIndex: number): number {
-  let depth = 0
-  for (let i = openIndex; i < tokens.length; i++) {
-    const token = tokens[i]
-    if (!token) continue
-    if (token.type === 'blockquote_open') depth++
-    else if (token.type === 'blockquote_close') {
-      depth--
-      if (depth === 0) return i
+function pairBlockquotes(tokens: readonly Token[]): Map<Token, Token> {
+  const closeByOpen = new Map<Token, Token>()
+  const stack: Token[] = []
+  for (const token of tokens) {
+    if (token.type === 'blockquote_open') {
+      stack.push(token)
+    } else if (token.type === 'blockquote_close') {
+      const open = stack.pop()
+      if (open) closeByOpen.set(open, token)
     }
   }
-  return -1
+  return closeByOpen
 }
 
 export function calloutPlugin(md: MarkdownIt): void {
@@ -85,31 +83,10 @@ export function calloutPlugin(md: MarkdownIt): void {
       const openMatch = ADMONITION_OPEN_RE.exec(firstLine)
       if (!openMatch?.[1] || !openMatch[2]) return false
 
-      const fenceLen = openMatch[1].length
       const rawKind = openMatch[2].toLowerCase()
       const customTitle = openMatch[3]?.trim()
 
-      let closeLine = -1
-      let depth = 1
-      for (let line = startLine + 1; line < endLine; line++) {
-        if (state.sCount[line]! - state.blkIndent >= 4) continue
-        const lPos = state.bMarks[line]! + state.tShift[line]!
-        const lMax = state.eMarks[line]!
-        const text = state.src.slice(lPos, lMax)
-        if (ADMONITION_OPEN_RE.test(text)) {
-          depth++
-          continue
-        }
-        const closeMatch = /^(:{3,})[ \t]*$/.exec(text)
-        if (closeMatch?.[1] && closeMatch[1].length >= fenceLen) {
-          depth--
-          if (depth === 0) {
-            closeLine = line
-            break
-          }
-        }
-      }
-
+      const closeLine = findContainerClose(state, startLine, endLine)
       if (closeLine === -1) return false
       if (silent) return true
 
@@ -167,9 +144,14 @@ export function calloutPlugin(md: MarkdownIt): void {
 
   md.core.ruler.after('block', 'zfolio_callout', (state) => {
     const tokens = state.tokens
+    const closeByOpen = pairBlockquotes(tokens)
+    if (closeByOpen.size === 0) return
+    // 复制保留的 token 而不是逐个 splice：后者每次都要搬移其后的整个数组。
+    const kept: Token[] = []
     for (let i = 0; i < tokens.length; i++) {
-      const open = tokens[i]
-      if (open?.type !== 'blockquote_open') continue
+      const open = tokens[i]!
+      kept.push(open)
+      if (open.type !== 'blockquote_open') continue
 
       const pOpen = tokens[i + 1]
       const inline = tokens[i + 2]
@@ -185,8 +167,8 @@ export function calloutPlugin(md: MarkdownIt): void {
       const match = CALLOUT_HEADER_RE.exec(inline.content)
       if (!match?.[1]) continue
 
-      const closeIdx = findClosingBlockquote(tokens, i)
-      if (closeIdx === -1) continue
+      const close = closeByOpen.get(open)
+      if (!close) continue
 
       const rawKind = match[1].toLowerCase()
       const resolved = CALLOUT_ALIASES[rawKind]!
@@ -199,18 +181,16 @@ export function calloutPlugin(md: MarkdownIt): void {
       open.tag = 'aside'
       open.meta = { kind, title, iconSvg: config.iconSvg }
 
-      const close = tokens[closeIdx]
-      if (close) {
-        close.type = 'zf_callout_close'
-        close.tag = 'aside'
-      }
+      close.type = 'zf_callout_close'
+      close.tag = 'aside'
 
       if (remaining.trim().length === 0) {
-        tokens.splice(i + 1, 3)
+        i += 3
       } else {
         inline.content = remaining
       }
     }
+    state.tokens = kept
   })
 
   md.renderer.rules.zf_callout_open = (tokens, idx) => {

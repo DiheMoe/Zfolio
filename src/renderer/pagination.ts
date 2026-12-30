@@ -1,26 +1,33 @@
 import type { Page } from 'playwright-core'
 import type { SplitMode } from '../domain/types.js'
 import type { ElementRect } from './imaging.js'
-import { splitOversizedBlocks } from './pagination/split-blocks.js'
+import {
+  splitHtmlBlocksAtBreaks,
+  splitOversizedContainers,
+  splitOversizedParagraphs,
+  type OversizedContainer,
+} from './pagination/split-blocks.js'
 import {
   splitOversizedCodeblocks,
   splitOversizedLists,
   splitOversizedTables,
 } from './pagination/split-structured.js'
 
-interface OversizedFlags {
-  blocks: boolean
-  codeblock: boolean
-  list: boolean
-  table: boolean
-}
+const PROSE_SELECTOR = '#zf-root .zf-prose'
 
 interface PaginationBudget {
   chromePage1: number
   chromeNext: number
   effectiveTarget: number
   maxBlockBudget: number
-  oversized: OversizedFlags
+}
+
+interface ScopePlan {
+  paragraph: boolean
+  codeblock: boolean
+  list: boolean
+  table: boolean
+  containers: OversizedContainer[]
 }
 
 // 注意：所有传给 page.evaluate 的回调均不声明具名内部函数，避免 tsx (esbuild keepNames) 注入 __name 辅助调用。
@@ -60,34 +67,89 @@ async function measurePaginationBudget(
         Math.min(effectiveTarget - chromePage1 - 96, hardLimit - chromePage1 - 96),
       )
 
-      const oversized = {
-        blocks: false,
-        codeblock: false,
-        list: false,
-        table: false,
-      }
-      for (const child of Array.from(prose.children) as HTMLElement[]) {
-        if (child.getBoundingClientRect().height <= maxBlockBudget) continue
-        if (
-          child.tagName === 'P' ||
-          child.tagName === 'BLOCKQUOTE' ||
-          child.classList.contains('zf-callout') ||
-          (child.tagName === 'DETAILS' && child.classList.contains('zf-details'))
-        ) {
-          oversized.blocks = true
-        } else if (child.classList.contains('zf-codeblock')) {
-          oversized.codeblock = true
-        } else if (child.tagName === 'UL' || child.tagName === 'OL') {
-          oversized.list = true
-        } else if (child.tagName === 'TABLE') {
-          oversized.table = true
-        }
-      }
-
-      return { chromePage1, chromeNext, effectiveTarget, maxBlockBudget, oversized }
+      return { chromePage1, chromeNext, effectiveTarget, maxBlockBudget }
     },
     { target: targetHeight, hardLimit: hardPageLimit },
   )
+}
+
+/** 找出作用域内超出预算的子块，并给需要递归处理的容器打上 data-zf-scope 标记。 */
+async function planScope(
+  page: Page,
+  scope: string,
+  maxBlockBudget: number,
+  firstId: number,
+): Promise<ScopePlan> {
+  return page.evaluate(
+    ({ scopeSelector, budget, nextId }) => {
+      const plan = {
+        paragraph: false,
+        codeblock: false,
+        list: false,
+        table: false,
+        containers: [] as { id: number; innerBudget: number }[],
+      }
+      const parent = document.querySelector<HTMLElement>(scopeSelector)
+      if (!parent) return plan
+
+      for (const child of Array.from(parent.children) as HTMLElement[]) {
+        const height = child.getBoundingClientRect().height
+        if (height <= budget) continue
+
+        if (child.matches('p, dt, dd, .zf-html-text')) {
+          plan.paragraph = true
+        } else if (child.classList.contains('zf-codeblock')) {
+          plan.codeblock = true
+        } else if (child.tagName === 'UL' || child.tagName === 'OL') {
+          plan.list = true
+        } else if (child.tagName === 'TABLE') {
+          plan.table = true
+        } else {
+          let body: HTMLElement | null = null
+          if (child.matches('.zf-callout, details.zf-details')) {
+            body = child.querySelector<HTMLElement>(
+              ':scope > .zf-callout-body, :scope > .zf-details-body',
+            )
+          } else if (child.matches('blockquote, dl, .zf-html-block')) {
+            body = child
+          }
+          if (!body) continue
+
+          const style = getComputedStyle(body)
+          const chrome =
+            height -
+            body.getBoundingClientRect().height +
+            (Number.parseFloat(style.paddingTop) || 0) +
+            (Number.parseFloat(style.paddingBottom) || 0) +
+            (Number.parseFloat(style.borderTopWidth) || 0) +
+            (Number.parseFloat(style.borderBottomWidth) || 0)
+          const id = nextId + plan.containers.length
+          body.dataset.zfScope = String(id)
+          plan.containers.push({ id, innerBudget: Math.max(180, budget - chrome - 8) })
+        }
+      }
+      return plan
+    },
+    { scopeSelector: scope, budget: maxBlockBudget, nextId: firstId },
+  )
+}
+
+async function splitOversizedContent(page: Page, maxBlockBudget: number): Promise<void> {
+  let nextId = 1
+  const splitScope = async (scope: string, budget: number): Promise<void> => {
+    const plan = await planScope(page, scope, budget, nextId)
+    nextId += plan.containers.length
+    // 先把容器内部的内容拆到预算以内，再对容器自身分段。
+    for (const { id, innerBudget } of plan.containers) {
+      await splitScope(`[data-zf-scope="${id}"]`, innerBudget)
+    }
+    if (plan.containers.length > 0) await splitOversizedContainers(page, plan.containers)
+    if (plan.paragraph) await splitOversizedParagraphs(page, scope, budget)
+    if (plan.codeblock) await splitOversizedCodeblocks(page, scope, budget)
+    if (plan.list) await splitOversizedLists(page, scope, budget)
+    if (plan.table) await splitOversizedTables(page, scope, budget)
+  }
+  await splitScope(PROSE_SELECTOR, maxBlockBudget)
 }
 
 async function packPageSlices(
@@ -131,7 +193,11 @@ async function packPageSlices(
           continue
         }
 
-        if (splitMode === 'h2' && el.tagName === 'H2' && current.length > 0) {
+        if (
+          splitMode === 'h2' &&
+          (el.tagName === 'H2' || el.dataset.zfBreak === 'h2') &&
+          current.length > 0
+        ) {
           slices.push(current)
           current = []
           currentHeight = 0
@@ -172,23 +238,15 @@ export async function computePageSlices(
   maxPages: number,
   maxPageHeight: number,
 ): Promise<{ slices: number[][]; truncated: boolean }> {
+  if (splitBy === 'h2' || splitBy === 'hr') {
+    await splitHtmlBlocksAtBreaks(page, splitBy)
+  }
   const budget = await measurePaginationBudget(page, pageHeight, maxPageHeight)
   if (!budget) {
     return { slices: [[]], truncated: false }
   }
 
-  if (budget.oversized.blocks) {
-    await splitOversizedBlocks(page, budget.maxBlockBudget)
-  }
-  if (budget.oversized.codeblock) {
-    await splitOversizedCodeblocks(page, budget.maxBlockBudget)
-  }
-  if (budget.oversized.list) {
-    await splitOversizedLists(page, budget.maxBlockBudget)
-  }
-  if (budget.oversized.table) {
-    await splitOversizedTables(page, budget.maxBlockBudget)
-  }
+  await splitOversizedContent(page, budget.maxBlockBudget)
 
   return packPageSlices(
     page,

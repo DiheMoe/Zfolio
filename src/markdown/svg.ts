@@ -1,12 +1,111 @@
 import type MarkdownIt from 'markdown-it'
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
+import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs'
 import { escapeHtml } from '../domain/html-escape.js'
+import { lowerBound } from './lower-bound.js'
 import type { RenderEnv } from './parser.js'
 import { MAX_SVG_BYTES } from './svg/allowlist.js'
 import { sanitizeSvg } from './svg/sanitizer.js'
-import { findSvgEnd } from './svg/scanner.js'
+import { SvgEndFinder } from './svg/scanner.js'
 
 export { extractStandaloneSvg } from './svg/scanner.js'
 export { sanitizeSvg, type SanitizeSvgOptions } from './svg/sanitizer.js'
+
+const FIRST_WINDOW_LINES = 16
+const WINDOW_GROWTH = 4
+const MAX_WINDOW_PASSES = 64
+
+/** 一段连续行去掉引用前缀后的文本。 */
+interface LineWindow {
+  startLine: number
+  lineMarks: number[]
+  lineOffsets: number[]
+  text: string
+  finder: SvgEndFinder
+}
+
+interface SvgBlockCache {
+  /** 以 endLine 为键，覆盖到容器末尾的窗口。 */
+  scopes: Map<number, LineWindow>
+  remainingChars: number
+}
+
+interface SvgBlockMatch {
+  content: string
+  nextLine: number
+}
+
+const blockCaches = new WeakMap<StateBlock, SvgBlockCache>()
+const inlineFinders = new WeakMap<StateInline, SvgEndFinder>()
+
+function buildWindow(state: StateBlock, startLine: number, endLine: number): LineWindow {
+  const lines: string[] = []
+  const lineMarks: number[] = []
+  const lineOffsets: number[] = []
+  let offset = 0
+  for (let line = startLine; line < endLine; line++) {
+    const mark = state.bMarks[line]!
+    const text = state.src.slice(mark, state.eMarks[line]!)
+    lines.push(text)
+    lineMarks.push(mark)
+    lineOffsets.push(offset)
+    offset += text.length + 1
+  }
+  const text = lines.join('\n')
+  return { startLine, lineMarks, lineOffsets, text, finder: new SvgEndFinder(text) }
+}
+
+function matchSvgBlock(state: StateBlock, line: number, window: LineWindow): SvgBlockMatch | null {
+  const { startLine, lineOffsets, text, finder } = window
+  const start = lineOffsets[line - startLine]! + state.tShift[line]!
+  const end = finder.find(start, text.length)
+  if (end === -1) return null
+
+  const nextIndex = lowerBound(lineOffsets.length, (i) => lineOffsets[i]!, end)
+  const closeLineEnd = nextIndex < lineOffsets.length ? lineOffsets[nextIndex]! - 1 : text.length
+  if (closeLineEnd - start > MAX_SVG_BYTES) return null
+  if (text.slice(end, closeLineEnd).trim().length > 0) return null
+
+  const content = text.slice(start, end)
+  const nextLine = startLine + nextIndex
+  // 跨行书写的自闭合 <svg … /> 交给行内规则处理。
+  if (nextLine > line + 1 && !/<\/svg/i.test(content)) return null
+  return { content, nextLine }
+}
+
+function findSvgBlock(state: StateBlock, startLine: number, endLine: number): SvgBlockMatch | null {
+  let cache = blockCaches.get(state)
+  if (!cache) {
+    cache = { scopes: new Map(), remainingChars: state.src.length * MAX_WINDOW_PASSES }
+    blockCaches.set(state, cache)
+  }
+
+  // 引用块与脚注会临时改写 bMarks，行首位置不一致说明缓存来自另一层容器。
+  const scope = cache.scopes.get(endLine)
+  if (scope && scope.lineMarks[startLine - scope.startLine] === state.bMarks[startLine]) {
+    return matchSvgBlock(state, startLine, scope)
+  }
+
+  // 从小窗口开始成倍扩大：能成块的 SVG 只付出与自身大小相当的代价，否则扩到容器末尾并缓存供后续复用。
+  for (let span = FIRST_WINDOW_LINES; cache.remainingChars > 0; span *= WINDOW_GROWTH) {
+    const windowEnd = Math.min(endLine, startLine + span)
+    const window = buildWindow(state, startLine, windowEnd)
+    cache.remainingChars -= window.text.length
+    if (windowEnd === endLine) cache.scopes.set(endLine, window)
+    const match = matchSvgBlock(state, startLine, window)
+    if (match || windowEnd === endLine) return match
+  }
+  return null
+}
+
+function findInlineSvgEnd(state: StateInline, start: number): number {
+  let finder = inlineFinders.get(state)
+  if (!finder) {
+    finder = new SvgEndFinder(state.src)
+    inlineFinders.set(state, finder)
+  }
+  return finder.find(start, state.posMax)
+}
 
 export function inlineSvgPlugin(md: MarkdownIt): void {
   md.block.ruler.before(
@@ -19,41 +118,17 @@ export function inlineSvgPlugin(md: MarkdownIt): void {
       if (state.sCount[startLine]! - state.blkIndent >= 4) return false
       if (state.src.charCodeAt(pos) !== 0x3c) return false
 
-      const firstLine = state.src.slice(pos, max)
-      if (!/^<svg(?=[\s/>])/i.test(firstLine)) return false
+      if (!/^<svg(?=[\s/>])/i.test(state.src.slice(pos, Math.min(max, pos + 6)))) return false
 
-      let chunk = ''
-      let nextLine = startLine
-      let foundEnd = -1
-      let sawCloseSvg = false
-
-      while (nextLine < endLine) {
-        const lineStart = state.bMarks[nextLine]! + (nextLine === startLine ? state.tShift[nextLine]! : 0)
-        const lineEnd = state.eMarks[nextLine]!
-        const lineText = state.src.slice(lineStart, lineEnd)
-        chunk += (nextLine === startLine ? '' : '\n') + lineText
-        nextLine++
-        if (chunk.length > MAX_SVG_BYTES) return false
-
-        if (!sawCloseSvg && /<\/svg/i.test(lineText)) {
-          sawCloseSvg = true
-        }
-        if ((sawCloseSvg && lineText.includes('>')) || (nextLine === startLine + 1 && lineText.includes('/>'))) {
-          foundEnd = findSvgEnd(chunk, 0, chunk.length)
-          if (foundEnd !== -1) break
-        }
-      }
-
-      if (foundEnd === -1) return false
-      const trailing = chunk.slice(foundEnd).trim()
-      if (trailing.length > 0) return false
+      const match = findSvgBlock(state, startLine, endLine)
+      if (!match) return false
 
       if (silent) return true
 
       const token = state.push('zf_svg_block', 'figure', 0)
-      token.map = [startLine, nextLine]
-      token.content = chunk.slice(0, foundEnd)
-      state.line = nextLine
+      token.map = [startLine, match.nextLine]
+      token.content = match.content
+      state.line = match.nextLine
       return true
     },
     { alt: ['paragraph', 'reference', 'blockquote', 'list'] },
@@ -67,7 +142,7 @@ export function inlineSvgPlugin(md: MarkdownIt): void {
       return false
     }
 
-    const end = findSvgEnd(state.src, start, max)
+    const end = findInlineSvgEnd(state, start)
     if (end === -1) return false
 
     if (!silent) {

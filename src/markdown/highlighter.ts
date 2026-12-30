@@ -25,6 +25,14 @@ const PRELOADED_LANGS: readonly BundledLanguage[] = [
   'diff',
 ]
 
+// 可在代码块内部再声明语言的写法：嵌套围栏、`lang="ts"`、AsciiDoc 的 [source,java]、LaTeX minted、HAML 过滤器。
+const EMBEDDED_LANG_RE =
+  /(?:^[ \t>*+\-\d.]*(?:`{3,}|~{3,})[ \t]*|\blang[ \t]*=[ \t]*["'{]?|\[source,[ \t]*|\\begin\{minted\}\{|^[ \t]*:)([a-z][\w+#-]*)/gim
+
+function isBundledLang(name: string): name is BundledLanguage {
+  return Object.hasOwn(bundledLanguages, name)
+}
+
 export interface TokenizedCode {
   bg: string
   fg: string
@@ -62,7 +70,7 @@ export class CodeHighlighter {
   async ensureTheme(theme: string): Promise<void> {
     const hl = await this.get()
     if (hl.getLoadedThemes().includes(theme)) return
-    if (!(theme in bundledThemes)) {
+    if (!Object.hasOwn(bundledThemes, theme)) {
       throw invalidRequest(`不支持的代码高亮主题：${theme}`)
     }
     await hl.loadTheme(theme as BundledTheme)
@@ -75,16 +83,34 @@ export class CodeHighlighter {
     }
     const hl = await this.get()
     if (hl.getLoadedLanguages().includes(normalized)) return normalized
-    if (normalized in bundledLanguages) {
-      await hl.loadLanguage(normalized as BundledLanguage)
+    if (isBundledLang(normalized)) {
+      await hl.loadLanguage(normalized)
       return normalized
     }
     return 'plaintext'
   }
 
+  /**
+   * 加载代码块语言，以及 markdown / vue 等语法按需内嵌的语言。
+   * Shiki 不会自动加载后者，缺失时嵌套代码不着色，且结果会取决于之前的请求恰好加载过什么。
+   */
+  async ensureLangsForCode(lang: string, code: string): Promise<string> {
+    const resolved = await this.ensureLang(lang)
+    if (!isBundledLang(resolved)) return resolved
+    const grammar = (await bundledLanguages[resolved]()).default.at(-1)
+    if (!grammar?.embeddedLangsLazy?.length) return resolved
+
+    const embedded = new Set<string>()
+    for (const match of code.matchAll(EMBEDDED_LANG_RE)) {
+      embedded.add(match[1]!.toLowerCase())
+    }
+    await Promise.all([...embedded].map((name) => this.ensureLang(name)))
+    return resolved
+  }
+
   async tokenize(code: string, lang: string, theme: string): Promise<TokenizedCode> {
     await this.ensureTheme(theme)
-    const resolvedLang = await this.ensureLang(lang)
+    const resolvedLang = await this.ensureLangsForCode(lang, code)
     const hl = await this.get()
     const result = hl.codeToTokens(code, {
       lang: resolvedLang as BundledLanguage,

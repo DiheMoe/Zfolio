@@ -32,8 +32,10 @@ import {
 } from './imaging.js'
 import { computePageSlices, showPageSlice } from './pagination.js'
 import type { BrowserPool } from './pool.js'
+import { fitOverflowingTables } from './tables.js'
 
-const MAX_CONCURRENT_ENCODES = 4
+// 已截图但尚未编码完的 PNG 总量上限：避免长分页堆积原图，同时让常规分页无需占着浏览器槽位等编码。
+const MAX_PENDING_ENCODE_BYTES = 32 * 1024 * 1024
 
 export interface RenderEngineOptions {
   locale: string
@@ -339,33 +341,28 @@ export class RenderEngine {
     const hasDiagrams = parsed.features.mermaid || parsed.features.echarts
     type SettledPage = { ok: true; page: RenderedPage } | { ok: false; err: unknown }
     const pageEncodePromises: Promise<SettledPage>[] = []
-    let activeEncodes = 0
-    const encodeWaiters: (() => void)[] = []
-    const acquireEncodeSlot = async (): Promise<void> => {
-      if (activeEncodes < MAX_CONCURRENT_ENCODES) {
-        activeEncodes++
-        return
+    let pendingEncodeBytes = 0
+    let notifyEncoded: () => void = () => {}
+    const waitForEncodeCapacity = async (): Promise<void> => {
+      while (pendingEncodeBytes >= MAX_PENDING_ENCODE_BYTES) {
+        await new Promise<void>((resolveWait) => {
+          notifyEncoded = resolveWait
+        })
       }
-      await new Promise<void>((resolveWait) => encodeWaiters.push(resolveWait))
-      activeEncodes++
     }
-    const releaseEncodeSlot = (): void => {
-      activeEncodes--
-      const next = encodeWaiters.shift()
-      if (next) next()
-    }
-    const enqueueEncode = (
-      pngBuffer: Buffer,
-      opts: EncodePageOptions,
-      onDone?: () => void,
-    ): void => {
+    const enqueueEncode = (pngBuffer: Buffer, opts: EncodePageOptions): void => {
+      const bytes = pngBuffer.byteLength
+      pendingEncodeBytes += bytes
       pageEncodePromises.push(
         finalizePage(pngBuffer, opts)
           .then(
             (page) => ({ ok: true as const, page }),
             (err: unknown) => ({ ok: false as const, err }),
           )
-          .finally(() => onDone?.()),
+          .finally(() => {
+            pendingEncodeBytes -= bytes
+            notifyEncoded()
+          }),
       )
     }
 
@@ -377,7 +374,7 @@ export class RenderEngine {
         inlineAssets: spec.assets,
         inlineAssetScope,
       },
-      async (page) => {
+      async (page, control) => {
         try {
           await page.setContent(html!, { waitUntil: 'load' })
           html = null
@@ -390,6 +387,9 @@ export class RenderEngine {
             )
           }
           await waitForPageReady(page, hasDiagrams)
+          if (parsed.html.includes('<table')) {
+            await fitOverflowingTables(page)
+          }
 
           const rootRect = await measureRoot(page)
 
@@ -448,26 +448,18 @@ export class RenderEngine {
               throw contentTooTall(pageRect.height, pageHardHeightLimit)
             }
 
-            await acquireEncodeSlot()
-            let pngBuffer: Buffer
-            try {
-              pngBuffer = await captureClipPng(page, pageRect, false)
-            } catch (err) {
-              releaseEncodeSlot()
-              throw err
+            if (pendingEncodeBytes >= MAX_PENDING_ENCODE_BYTES) {
+              await control.untimed(waitForEncodeCapacity())
             }
-            // 截完当前页立即丢给 libvips 线程池编码，同时用背压限制在途数量避免长分页原图堆积。
-            enqueueEncode(
-              pngBuffer,
-              {
-                format: spec.output.format,
-                quality: spec.output.quality,
-                compress: spec.output.compress,
-                index: pageIdx + 1,
-                total,
-              },
-              releaseEncodeSlot,
-            )
+            const pngBuffer = await captureClipPng(page, pageRect, false)
+            // 截完当前页立即丢给 libvips 线程池编码，同时 Chromium 继续切下一页，实现流水线并行。
+            enqueueEncode(pngBuffer, {
+              format: spec.output.format,
+              quality: spec.output.quality,
+              compress: spec.output.compress,
+              index: pageIdx + 1,
+              total,
+            })
           }
 
           return {

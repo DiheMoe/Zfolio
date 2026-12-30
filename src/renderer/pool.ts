@@ -12,7 +12,38 @@ const DEFAULT_SCALE = 3
 const DEFAULT_IDLE_SLOT_TTL_MS = 60_000
 const RECOVERY_DELAYS_MS = [200, 500, 1000, 2000, 5000] as const
 
-const LAUNCH_ARGS = [
+// Chromium 对重复出现的 --enable-features / --disable-features 只认最后一个，而 Playwright 会先传入自己的列表，
+// 因此这里必须把它的默认项一并带上，否则等于重新打开它刻意关闭的特性。升级 Playwright 时由 test/launch-args.test.ts 校验。
+const PLAYWRIGHT_ENABLED_FEATURES = ['CDPScreenshotNewSurface', 'SkipListAccountsWithoutGaiaCookies']
+const PLAYWRIGHT_DISABLED_FEATURES = [
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'DestroyProfileOnBrowserClose',
+  'HttpsUpgrades',
+  'HttpsFirstBalancedModeAutoEnable',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'AvoidCorsURLLoaderRestartOnRedirect',
+  'TcpPortRandomizationWin',
+  'OptimizationHints',
+  'NetworkTimeServiceQuerying',
+  'AimEnabled',
+  'PreconnectToSearch',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+]
+const DISABLED_FEATURES = [
+  ...PLAYWRIGHT_DISABLED_FEATURES,
+  'Translate',
+  'BackForwardCache',
+  'SpareRendererForSitePerProcess',
+  'InterestFeedContentSuggestions',
+  'AutofillServerCommunication',
+  'CertificateTransparencyComponentUpdater',
+]
+
+export const LAUNCH_ARGS: readonly string[] = [
   '--no-sandbox',
   '--disable-setuid-sandbox',
   '--disable-dev-shm-usage',
@@ -23,8 +54,8 @@ const LAUNCH_ARGS = [
   '--disable-background-timer-throttling',
   '--disable-backgrounding-occluded-windows',
   '--disable-renderer-backgrounding',
-  '--enable-features=DisableLCDText',
-  '--disable-features=Translate,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication,CertificateTransparencyComponentUpdater',
+  `--enable-features=${[...PLAYWRIGHT_ENABLED_FEATURES, 'DisableLCDText'].join(',')}`,
+  `--disable-features=${DISABLED_FEATURES.join(',')}`,
   '--force-color-profile=srgb',
   '--no-first-run',
   '--no-default-browser-check',
@@ -52,6 +83,11 @@ export interface BrowserPoolOptions {
   locale: string
   executablePath?: string
   networkPolicy: NetworkPolicy
+}
+
+export interface RenderTaskControl {
+  /** 等待期间暂停渲染计时，用于不占用浏览器的工作（例如图片编码背压）。 */
+  untimed<T>(work: Promise<T>): Promise<T>
 }
 
 interface WorkerSlot {
@@ -125,7 +161,7 @@ export class BrowserPool {
       inlineAssets: Record<string, string>
       inlineAssetScope?: string
     },
-    task: (page: Page) => Promise<T>,
+    task: (page: Page, control: RenderTaskControl) => Promise<T>,
   ): Promise<T> {
     const jsEnabled = params.javaScriptEnabled ?? true
     const deadline = Date.now() + this.opts.renderTimeoutMs
@@ -155,15 +191,39 @@ export class BrowserPool {
         throw renderTimeout(this.opts.renderTimeoutMs)
       }
 
+      let expiresAt = deadline
+      let finished = false
+      let rejectOnTimeout: (err: Error) => void = () => {}
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          shouldRecycle = true
-          void this.disposeSlot(slot)
-          reject(renderTimeout(this.opts.renderTimeoutMs))
-        }, runBudgetMs)
+        rejectOnTimeout = reject
       })
+      const armTimer = (): void => {
+        timer = setTimeout(
+          () => {
+            shouldRecycle = true
+            void this.disposeSlot(slot)
+            rejectOnTimeout(renderTimeout(this.opts.renderTimeoutMs))
+          },
+          Math.max(0, expiresAt - Date.now()),
+        )
+      }
+      const control: RenderTaskControl = {
+        untimed: async (work) => {
+          if (timer) clearTimeout(timer)
+          const pausedAt = Date.now()
+          try {
+            return await work
+          } finally {
+            expiresAt += Date.now() - pausedAt
+            if (!finished) armTimer()
+          }
+        },
+      }
 
-      const result = await Promise.race([task(page), timeoutPromise])
+      armTimer()
+      const result = await Promise.race([task(page, control), timeoutPromise]).finally(() => {
+        finished = true
+      })
       slot.renderCount++
       if (slot.renderCount >= this.opts.maxRendersPerPage) {
         shouldRecycle = true
@@ -317,7 +377,7 @@ export class BrowserPool {
     this.launching = chromium
       .launch({
         headless: true,
-        args: LAUNCH_ARGS,
+        args: [...LAUNCH_ARGS],
         executablePath: this.opts.executablePath,
       })
       .then((b) => {
@@ -416,7 +476,8 @@ export class BrowserPool {
     timeoutMs: number,
   ): Promise<WorkerSlot> {
     if (this.idleSlots.length > 0) {
-      let idx = this.idleSlots.findIndex(
+      // 从最近释放的槽位开始复用；若轮流使用，每个槽位的空闲计时都会被不断重置，永远回收不了。
+      let idx = this.idleSlots.findLastIndex(
         (s) =>
           s.context !== null &&
           s.page !== null &&

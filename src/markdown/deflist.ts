@@ -1,14 +1,16 @@
 import type MarkdownIt from 'markdown-it'
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs'
+import { scopeIndent } from './container-scan.js'
 
 const DEF_MARKER_RE = /^:[ \t]+(.*)$/
 
-function isDefLine(
-  state: Parameters<Parameters<MarkdownIt['block']['ruler']['before']>[2]>[0],
-  line: number,
-  endLine: number,
-): boolean {
-  if (line >= endLine) return false
-  if (state.sCount[line]! - state.blkIndent >= 4) return false
+function inScope(state: StateBlock, line: number, indent: number): boolean {
+  const offset = state.sCount[line]! - indent
+  return offset >= 0 && offset < 4
+}
+
+function isDefLine(state: StateBlock, line: number, endLine: number, indent: number): boolean {
+  if (line >= endLine || state.isEmpty(line) || !inScope(state, line, indent)) return false
   const pos = state.bMarks[line]! + state.tShift[line]!
   const max = state.eMarks[line]!
   return DEF_MARKER_RE.test(state.src.slice(pos, max))
@@ -21,6 +23,7 @@ export function deflistPlugin(md: MarkdownIt): void {
     (state, startLine, endLine, silent) => {
       if (state.sCount[startLine]! - state.blkIndent >= 4) return false
       if (state.isEmpty(startLine)) return false
+      const indent = scopeIndent(state, startLine)
 
       const termPos = state.bMarks[startLine]! + state.tShift[startLine]!
       const termMax = state.eMarks[startLine]!
@@ -31,7 +34,7 @@ export function deflistPlugin(md: MarkdownIt): void {
       if (defStart < endLine && state.isEmpty(defStart)) {
         defStart++
       }
-      if (!isDefLine(state, defStart, endLine)) return false
+      if (!isDefLine(state, defStart, endLine, indent)) return false
 
       if (silent) return true
 
@@ -44,11 +47,13 @@ export function deflistPlugin(md: MarkdownIt): void {
         if (state.isEmpty(line)) {
           let probe = line + 1
           while (probe < endLine && state.isEmpty(probe)) probe++
-          if (probe >= endLine) break
+          if (probe >= endLine || !inScope(state, probe, indent)) break
           const nextDef =
             probe + 1 < endLine && state.isEmpty(probe + 1) ? probe + 2 : probe + 1
-          if (!isDefLine(state, nextDef, endLine)) break
+          if (!isDefLine(state, nextDef, endLine, indent)) break
           line = probe
+        } else if (!inScope(state, line, indent)) {
+          break
         }
 
         const tPos = state.bMarks[line]! + state.tShift[line]!
@@ -60,7 +65,7 @@ export function deflistPlugin(md: MarkdownIt): void {
         if (dLine < endLine && state.isEmpty(dLine)) {
           dLine++
         }
-        if (!isDefLine(state, dLine, endLine)) break
+        if (!isDefLine(state, dLine, endLine, indent)) break
 
         const dtOpen = state.push('dt_open', 'dt', 1)
         dtOpen.block = true
@@ -72,7 +77,7 @@ export function deflistPlugin(md: MarkdownIt): void {
         dtClose.block = true
 
         line = dLine
-        while (line < endLine && isDefLine(state, line, endLine)) {
+        while (line < endLine && isDefLine(state, line, endLine, indent)) {
           const dPos = state.bMarks[line]! + state.tShift[line]!
           const dMax = state.eMarks[line]!
           const match = DEF_MARKER_RE.exec(state.src.slice(dPos, dMax))
@@ -85,8 +90,8 @@ export function deflistPlugin(md: MarkdownIt): void {
               const afterBlank = line + 1
               if (
                 afterBlank < endLine &&
-                state.sCount[afterBlank]! - state.blkIndent >= 2 &&
-                !isDefLine(state, afterBlank, endLine)
+                state.sCount[afterBlank]! - indent >= 2 &&
+                !isDefLine(state, afterBlank, endLine, indent)
               ) {
                 lines.push('')
                 line++
@@ -94,9 +99,9 @@ export function deflistPlugin(md: MarkdownIt): void {
               }
               break
             }
-            if (isDefLine(state, line, endLine)) break
-            if (state.sCount[line]! - state.blkIndent < 2) break
-            const contPos = state.bMarks[line]! + Math.min(state.tShift[line]!, state.blkIndent + 2)
+            if (isDefLine(state, line, endLine, indent)) break
+            if (state.sCount[line]! - indent < 2) break
+            const contPos = state.bMarks[line]! + Math.min(state.tShift[line]!, indent + 2)
             lines.push(state.src.slice(contPos, state.eMarks[line]!))
             line++
           }
@@ -110,7 +115,7 @@ export function deflistPlugin(md: MarkdownIt): void {
           const ddClose = state.push('dd_close', 'dd', -1)
           ddClose.block = true
 
-          if (line < endLine && state.isEmpty(line) && isDefLine(state, line + 1, endLine)) {
+          if (line < endLine && state.isEmpty(line) && isDefLine(state, line + 1, endLine, indent)) {
             line++
           }
         }

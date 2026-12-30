@@ -245,6 +245,13 @@ html, body {
   overflow-wrap: break-word;
   word-break: normal;
 }
+/* 以下类仅在表格被长串撑出页面时由 fitOverflowingTables 添加，避免平时把短列挤成逐字换行。 */
+.zf-prose table:not(.zf-table-break) .zf-cell-short { white-space: nowrap; }
+.zf-prose table .zf-cell-break,
+.zf-prose table.zf-table-break th,
+.zf-prose table.zf-table-break td {
+  overflow-wrap: anywhere;
+}
 
 .zf-prose img {
   display: block;
