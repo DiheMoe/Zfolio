@@ -91,4 +91,16 @@ describe('render cache', () => {
     expect(k1).toBe(k2)
     expect(k1).not.toBe(k3)
   })
+
+  it('actively sweeps expired entries after ttlMs to release buffered memory', async () => {
+    const cache = new RenderCache({ maxEntries: 4, maxBytes: 1024, ttlMs: 80 })
+    await cache.getOrCompute('temp-1', async () => fakeOutcome(200))
+    expect(cache.size).toBe(1)
+    expect(cache.bytes).toBe(200)
+
+    await new Promise((r) => setTimeout(r, 160))
+    expect(cache.size).toBe(0)
+    expect(cache.bytes).toBe(0)
+    cache.clear()
+  })
 })

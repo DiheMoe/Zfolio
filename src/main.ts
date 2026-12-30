@@ -161,6 +161,7 @@ async function main(): Promise<void> {
       await httpServer.close()
       await new Promise<void>((resolveClose) => opsServer.close(() => resolveClose()))
       await pool.shutdown()
+      cache.clear()
       highlighter.dispose()
       logger.info('服务已安全退出')
       process.exit(0)

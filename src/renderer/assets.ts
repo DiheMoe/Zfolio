@@ -47,8 +47,6 @@ export class AssetStore {
 
   warmup(): void {
     this.getKatexCss()
-    this.getMermaidJs()
-    this.getEchartsJs()
   }
 
   resolve(pathname: string): StaticAsset | null {

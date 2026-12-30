@@ -1089,4 +1089,63 @@ describe('HTTP API and Playwright rendering E2E', () => {
       await tightPool.shutdown()
     }
   })
+
+  it('clears JS globals between renders and reclaims extra idle slots without breaking reuse', async () => {
+    const slimPool = new BrowserPool(
+      {
+        concurrency: 2,
+        maxQueueSize: 4,
+        maxRendersPerPage: 10,
+        renderTimeoutMs: 15_000,
+        idleSlotTtlMs: 120,
+        locale: 'zh-CN',
+        executablePath: resolveChromiumPath(),
+        networkPolicy: {
+          allowRemoteImages: false,
+          remoteImageTimeoutMs: 2000,
+          remoteImageMaxBytes: 1024 * 1024,
+          remoteImageAllowlist: [],
+        },
+      },
+      new AssetStore(),
+    )
+    try {
+      await slimPool.warmup()
+      // 触发 2 并发拉起第 2 个槽位，并在 window 上写入标记验证不会跨请求残留
+      await Promise.all([
+        slimPool.run({ width: 320, scale: 1, heavy: true, inlineAssets: {} }, async (page) => {
+          await page.setContent('<script>window.__leaked = "secret-a"</script><p>a</p>')
+          await new Promise((r) => setTimeout(r, 80))
+        }),
+        slimPool.run({ width: 320, scale: 1, heavy: true, inlineAssets: {} }, async (page) => {
+          await page.setContent('<script>window.__leaked = "secret-b"</script><p>b</p>')
+          await new Promise((r) => setTimeout(r, 80))
+        }),
+      ])
+
+      // 等待超过 idleSlotTtlMs 让多余并发槽位自动回收
+      await new Promise((r) => setTimeout(r, 250))
+
+      const leaked = await slimPool.run({ width: 320, scale: 1, inlineAssets: {} }, async (page) => {
+        await page.setContent('<p>clean</p>')
+        return page.evaluate(() => (globalThis as { __leaked?: string }).__leaked ?? null)
+      })
+      expect(leaked).toBeNull()
+
+      // 再次 2 并发应能无缝重新拉起第 2 槽位
+      const results = await Promise.all([
+        slimPool.run({ width: 320, scale: 1, inlineAssets: {} }, async (page) => {
+          await page.setContent('<p>burst-1</p>')
+          return page.textContent('p')
+        }),
+        slimPool.run({ width: 320, scale: 1, inlineAssets: {} }, async (page) => {
+          await page.setContent('<p>burst-2</p>')
+          return page.textContent('p')
+        }),
+      ])
+      expect(results.sort()).toEqual(['burst-1', 'burst-2'])
+    } finally {
+      await slimPool.shutdown()
+    }
+  })
 })

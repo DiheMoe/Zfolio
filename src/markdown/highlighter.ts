@@ -13,42 +13,16 @@ import { listPalettes } from '../domain/palettes.js'
 const PRELOADED_LANGS: readonly BundledLanguage[] = [
   'javascript',
   'typescript',
-  'tsx',
-  'jsx',
   'python',
-  'go',
-  'rust',
-  'c',
-  'cpp',
-  'java',
-  'kotlin',
-  'swift',
-  'shell',
   'bash',
-  'sql',
-  'html',
-  'css',
-  'scss',
   'json',
   'yaml',
-  'toml',
-  'xml',
-  'markdown',
-  'dockerfile',
-  'makefile',
+  'html',
+  'css',
+  'go',
+  'rust',
+  'sql',
   'diff',
-  'nginx',
-  'ini',
-  'graphql',
-  'vue',
-]
-
-const EXTRA_PRELOADED_THEMES: readonly BundledTheme[] = [
-  'one-dark-pro',
-  'tokyo-night',
-  'dracula',
-  'vitesse-dark',
-  'vitesse-light',
 ]
 
 export interface TokenizedCode {
@@ -66,12 +40,7 @@ export class CodeHighlighter {
     if (this.instance) return this.instance
     if (this.pending) return this.pending
 
-    const themes = [
-      ...new Set([
-        ...listPalettes().map((p) => p.shikiTheme),
-        ...EXTRA_PRELOADED_THEMES,
-      ]),
-    ] as BundledTheme[]
+    const themes = [...new Set(listPalettes().map((p) => p.shikiTheme))] as BundledTheme[]
 
     this.pending = createHighlighter({
       themes,

@@ -70,6 +70,9 @@ COPY --chown=zfolio:zfolio --from=builder /root/.cache/ms-playwright /home/zfoli
 
 ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/home/zfolio/.cache/ms-playwright
+ENV MALLOC_ARENA_MAX=2
+ENV MALLOC_MMAP_THRESHOLD_=131072
+ENV MALLOC_TRIM_THRESHOLD_=131072
 
 EXPOSE 8080 9090
 

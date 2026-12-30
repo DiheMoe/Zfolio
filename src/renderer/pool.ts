@@ -9,6 +9,7 @@ import {
 } from './network.js'
 
 const DEFAULT_SCALE = 3
+const DEFAULT_IDLE_SLOT_TTL_MS = 60_000
 const RECOVERY_DELAYS_MS = [200, 500, 1000, 2000, 5000] as const
 
 const LAUNCH_ARGS = [
@@ -23,13 +24,23 @@ const LAUNCH_ARGS = [
   '--disable-backgrounding-occluded-windows',
   '--disable-renderer-backgrounding',
   '--enable-features=DisableLCDText',
+  '--disable-features=Translate,BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication,CertificateTransparencyComponentUpdater',
   '--force-color-profile=srgb',
   '--no-first-run',
+  '--no-default-browser-check',
   '--mute-audio',
   '--disable-extensions',
+  '--disable-component-extensions-with-background-pages',
+  '--disable-component-update',
+  '--disable-background-networking',
+  '--disable-domain-reliability',
+  '--disable-client-side-phishing-detection',
   '--disable-sync',
   '--disable-default-apps',
   '--disable-breakpad',
+  '--metrics-recording-only',
+  '--disk-cache-size=1',
+  '--media-cache-size=1',
 ]
 
 export interface BrowserPoolOptions {
@@ -37,6 +48,7 @@ export interface BrowserPoolOptions {
   maxQueueSize: number
   maxRendersPerPage: number
   renderTimeoutMs: number
+  idleSlotTtlMs?: number
   locale: string
   executablePath?: string
   networkPolicy: NetworkPolicy
@@ -49,6 +61,7 @@ interface WorkerSlot {
   javaScriptEnabled: boolean
   renderCount: number
   inlineAssets: InlineAssetRef
+  idleTimer: ReturnType<typeof setTimeout> | null
 }
 
 interface Waiter {
@@ -82,6 +95,7 @@ export class BrowserPool {
         javaScriptEnabled: true,
         renderCount: 0,
         inlineAssets: { current: {} },
+        idleTimer: null,
       }
       this.allSlots.push(slot)
       this.idleSlots.push(slot)
@@ -90,9 +104,11 @@ export class BrowserPool {
 
   async warmup(): Promise<void> {
     await this.ensureBrowser()
-    await Promise.all(
-      this.allSlots.map((slot) => this.preparePage(slot, 800, 600, DEFAULT_SCALE, true)),
-    )
+    // 预热 1 个常驻热槽位以消除首包冷启动，其余并发槽位按需拉起并在空闲后自动回收。
+    const primary = this.allSlots[0]
+    if (primary) {
+      await this.preparePage(primary, 800, 600, DEFAULT_SCALE, true)
+    }
   }
 
   isReady(): boolean {
@@ -105,6 +121,7 @@ export class BrowserPool {
       height?: number
       scale: number
       javaScriptEnabled?: boolean
+      heavy?: boolean
       inlineAssets: Record<string, string>
       inlineAssetScope?: string
     },
@@ -159,13 +176,17 @@ export class BrowserPool {
       if (timer) clearTimeout(timer)
       slot.inlineAssets.current = {}
       slot.inlineAssets.scope = undefined
-      this.cleanupAndRelease(slot, shouldRecycle)
+      this.cleanupAndRelease(slot, shouldRecycle, Boolean(params.heavy))
     }
   }
 
   async shutdown(): Promise<void> {
     this.closing = true
     this.clearRecoveryTimer()
+    this.remoteImageCache.clear()
+    for (const slot of this.allSlots) {
+      this.clearIdleTimer(slot)
+    }
     while (this.waiters.length > 0) {
       const waiter = this.waiters.shift()
       if (waiter?.timer) clearTimeout(waiter.timer)
@@ -211,17 +232,75 @@ export class BrowserPool {
     this.recoveryTimer.unref()
   }
 
-  private cleanupAndRelease(slot: WorkerSlot, shouldRecycle: boolean): void {
+  private clearIdleTimer(slot: WorkerSlot): void {
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer)
+      slot.idleTimer = null
+    }
+  }
+
+  private scheduleIdleTrim(): void {
+    const ttlMs = this.opts.idleSlotTtlMs ?? DEFAULT_IDLE_SLOT_TTL_MS
+    if (ttlMs <= 0 || this.closing) return
+
+    const openIdle = this.idleSlots.filter((s) => s.context !== null)
+    if (openIdle.length <= 1) {
+      for (const s of openIdle) this.clearIdleTimer(s)
+      return
+    }
+
+    // 保留最近使用的 1 个常驻热槽位，其余突增槽位在空闲超时后释放其独立渲染进程。
+    const keeper = openIdle[openIdle.length - 1]!
+    this.clearIdleTimer(keeper)
+
+    for (let i = 0; i < openIdle.length - 1; i++) {
+      const extra = openIdle[i]!
+      if (extra.idleTimer) continue
+      extra.idleTimer = setTimeout(() => {
+        extra.idleTimer = null
+        if (this.closing || !this.idleSlots.includes(extra)) return
+        const remainingOpen = this.idleSlots.filter((s) => s !== extra && s.context !== null).length
+        if (remainingOpen >= 1) {
+          void this.disposeSlot(extra)
+        }
+      }, ttlMs)
+      extra.idleTimer.unref()
+    }
+  }
+
+  private async reclaimPageMemory(page: Page): Promise<void> {
+    if (page.isClosed()) return
+    const cdp = await page.context().newCDPSession(page).catch(() => null)
+    if (cdp) {
+      await cdp.send('HeapProfiler.collectGarbage').catch(() => {})
+      await cdp.detach().catch(() => {})
+    }
+    const noOtherActiveSlots =
+      this.idleSlots.length >= this.allSlots.length - 1 && this.waiters.length === 0
+    if (this.browser?.isConnected() && noOtherActiveSlots) {
+      const browserCdp = await this.browser.newBrowserCDPSession().catch(() => null)
+      if (browserCdp) {
+        await browserCdp
+          .send('Memory.simulatePressureNotification', { level: 'critical' })
+          .catch(() => {})
+        await browserCdp.detach().catch(() => {})
+      }
+    }
+  }
+
+  private cleanupAndRelease(slot: WorkerSlot, shouldRecycle: boolean, heavy: boolean): void {
     const cleanup = (async () => {
       if (shouldRecycle || this.closing) {
         await this.disposeSlot(slot)
       } else if (slot.page && !slot.page.isClosed()) {
-        await slot.page
-          .evaluate(() => {
-            document.head.replaceChildren()
-            document.body.replaceChildren()
-          })
-          .catch(() => this.disposeSlot(slot))
+        try {
+          await slot.page.goto('about:blank', { waitUntil: 'commit' })
+          if (heavy) {
+            await this.reclaimPageMemory(slot.page)
+          }
+        } catch {
+          await this.disposeSlot(slot)
+        }
       }
     })().finally(() => {
       this.pendingCleanups.delete(cleanup)
@@ -254,6 +333,7 @@ export class BrowserPool {
           if (this.browser === b) {
             this.browser = null
             for (const slot of this.allSlots) {
+              this.clearIdleTimer(slot)
               slot.context = null
               slot.page = null
               slot.renderCount = 0
@@ -320,6 +400,7 @@ export class BrowserPool {
   }
 
   private async disposeSlot(slot: WorkerSlot): Promise<void> {
+    this.clearIdleTimer(slot)
     const ctx = slot.context
     slot.context = null
     slot.page = null
@@ -348,6 +429,7 @@ export class BrowserPool {
       }
       if (idx === -1) idx = 0
       const [slot] = this.idleSlots.splice(idx, 1)
+      this.clearIdleTimer(slot!)
       return Promise.resolve(slot!)
     }
 
@@ -377,9 +459,11 @@ export class BrowserPool {
     const next = this.waiters.shift()
     if (next) {
       if (next.timer) clearTimeout(next.timer)
+      this.clearIdleTimer(slot)
       next.resolve(slot)
       return
     }
     this.idleSlots.push(slot)
+    this.scheduleIdleTrim()
   }
 }

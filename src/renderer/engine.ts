@@ -33,6 +33,8 @@ import {
 import { computePageSlices, showPageSlice } from './pagination.js'
 import type { BrowserPool } from './pool.js'
 
+const MAX_CONCURRENT_ENCODES = 4
+
 export interface RenderEngineOptions {
   locale: string
   maxSingleHeight: number
@@ -131,12 +133,14 @@ export class RenderEngine {
   private async renderHtmlFresh(spec: HtmlRenderSpec): Promise<Omit<RenderOutcome, 'fromCache'>> {
     const startedAt = Date.now()
     const inlineAssetScope = Object.keys(spec.assets).length > 0 ? randomUUID() : undefined
-    const { document: docHtml, captureSelector } = composeRawHtml(
+    const composed = composeRawHtml(
       spec,
       this.opts.locale,
       this.opts.customFontsCss,
       inlineAssetScope,
     )
+    let docHtml: string | null = composed.document
+    const captureSelector = composed.captureSelector
     const omitBg = spec.transparent && spec.format === 'png'
 
     const pngBuffer = await this.pool.run(
@@ -150,7 +154,8 @@ export class RenderEngine {
       },
       async (page) => {
         try {
-          await page.setContent(docHtml, { waitUntil: 'load' })
+          await page.setContent(docHtml!, { waitUntil: 'load' })
+          docHtml = null
           await waitForPageReady(page, false)
 
           const heightLimit = resolveHeightLimit(
@@ -241,12 +246,14 @@ export class RenderEngine {
   private async renderCodeFresh(spec: CodeSnapSpec): Promise<Omit<RenderOutcome, 'fromCache'>> {
     const startedAt = Date.now()
     const tokenized = await this.highlighter.tokenize(spec.code, spec.language, spec.theme)
-    const { html, transparent } = composeCodeSnapHtml(
+    const composedCode = composeCodeSnapHtml(
       spec,
       tokenized,
       this.opts.locale,
       this.opts.customFontsCss,
     )
+    let codeHtml: string | null = composedCode.html
+    const transparent = composedCode.transparent
     const viewportWidth = spec.width ?? spec.maxWidth
     const omitBg = transparent && spec.format === 'png'
 
@@ -254,7 +261,8 @@ export class RenderEngine {
       { width: viewportWidth, scale: spec.scale, inlineAssets: {} },
       async (page) => {
         try {
-          await page.setContent(html, { waitUntil: 'load' })
+          await page.setContent(codeHtml!, { waitUntil: 'load' })
+          codeHtml = null
           await waitForPageReady(page, false)
 
           const rect = await measureRoot(page)
@@ -315,7 +323,7 @@ export class RenderEngine {
       spec.assets,
       inlineAssetScope,
     )
-    const html = composeHtmlDocument({
+    let html: string | null = composeHtmlDocument({
       template,
       palette,
       bodyHtml: parsed.html,
@@ -331,12 +339,33 @@ export class RenderEngine {
     const hasDiagrams = parsed.features.mermaid || parsed.features.echarts
     type SettledPage = { ok: true; page: RenderedPage } | { ok: false; err: unknown }
     const pageEncodePromises: Promise<SettledPage>[] = []
-    const enqueueEncode = (pngBuffer: Buffer, opts: EncodePageOptions): void => {
+    let activeEncodes = 0
+    const encodeWaiters: (() => void)[] = []
+    const acquireEncodeSlot = async (): Promise<void> => {
+      if (activeEncodes < MAX_CONCURRENT_ENCODES) {
+        activeEncodes++
+        return
+      }
+      await new Promise<void>((resolveWait) => encodeWaiters.push(resolveWait))
+      activeEncodes++
+    }
+    const releaseEncodeSlot = (): void => {
+      activeEncodes--
+      const next = encodeWaiters.shift()
+      if (next) next()
+    }
+    const enqueueEncode = (
+      pngBuffer: Buffer,
+      opts: EncodePageOptions,
+      onDone?: () => void,
+    ): void => {
       pageEncodePromises.push(
-        finalizePage(pngBuffer, opts).then(
-          (page) => ({ ok: true as const, page }),
-          (err: unknown) => ({ ok: false as const, err }),
-        ),
+        finalizePage(pngBuffer, opts)
+          .then(
+            (page) => ({ ok: true as const, page }),
+            (err: unknown) => ({ ok: false as const, err }),
+          )
+          .finally(() => onDone?.()),
       )
     }
 
@@ -344,12 +373,14 @@ export class RenderEngine {
       {
         width,
         scale: spec.output.scale,
+        heavy: hasDiagrams,
         inlineAssets: spec.assets,
         inlineAssetScope,
       },
       async (page) => {
         try {
-          await page.setContent(html, { waitUntil: 'load' })
+          await page.setContent(html!, { waitUntil: 'load' })
+          html = null
           if (hasDiagrams) {
             await hydrateDiagrams(
               page,
@@ -417,15 +448,26 @@ export class RenderEngine {
               throw contentTooTall(pageRect.height, pageHardHeightLimit)
             }
 
-            const pngBuffer = await captureClipPng(page, pageRect, false)
-            // 截完当前页立即丢给 libvips 线程池编码，同时 Chromium 继续切下一页，实现流水线并行。
-            enqueueEncode(pngBuffer, {
-              format: spec.output.format,
-              quality: spec.output.quality,
-              compress: spec.output.compress,
-              index: pageIdx + 1,
-              total,
-            })
+            await acquireEncodeSlot()
+            let pngBuffer: Buffer
+            try {
+              pngBuffer = await captureClipPng(page, pageRect, false)
+            } catch (err) {
+              releaseEncodeSlot()
+              throw err
+            }
+            // 截完当前页立即丢给 libvips 线程池编码，同时用背压限制在途数量避免长分页原图堆积。
+            enqueueEncode(
+              pngBuffer,
+              {
+                format: spec.output.format,
+                quality: spec.output.quality,
+                compress: spec.output.compress,
+                index: pageIdx + 1,
+                total,
+              },
+              releaseEncodeSlot,
+            )
           }
 
           return {

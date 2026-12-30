@@ -19,6 +19,7 @@ export class ByteLruCache<V> {
   private readonly entries = new Map<string, CacheEntry<V>>()
   private readonly inFlight = new Map<string, Promise<V>>()
   private currentBytes = 0
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(opts: ByteLruCacheOptions<V>) {
     this.maxEntries = opts.maxEntries
@@ -29,6 +30,35 @@ export class ByteLruCache<V> {
 
   get enabled(): boolean {
     return this.maxEntries > 0 && this.maxBytes > 0 && this.ttlMs > 0
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  get bytes(): number {
+    return this.currentBytes
+  }
+
+  clear(): void {
+    this.entries.clear()
+    this.currentBytes = 0
+    this.clearSweepTimer()
+  }
+
+  pruneExpired(now = Date.now()): number {
+    let removed = 0
+    for (const [key, entry] of this.entries) {
+      if (now - entry.createdAt >= this.ttlMs) {
+        this.currentBytes -= entry.bytes
+        this.entries.delete(key)
+        removed++
+      }
+    }
+    if (this.entries.size === 0) {
+      this.clearSweepTimer()
+    }
+    return removed
   }
 
   async getOrCompute(key: string, compute: () => Promise<V>): Promise<{ value: V; hit: boolean }> {
@@ -45,6 +75,9 @@ export class ByteLruCache<V> {
       }
       this.currentBytes -= cached.bytes
       this.entries.delete(key)
+      if (this.entries.size === 0) {
+        this.clearSweepTimer()
+      }
     }
 
     const pending = this.inFlight.get(key)
@@ -71,6 +104,9 @@ export class ByteLruCache<V> {
     const bytes = this.sizeOf(value)
     if (bytes > this.maxBytes) return
 
+    const now = Date.now()
+    this.pruneExpired(now)
+
     const existing = this.entries.get(key)
     if (existing) {
       this.currentBytes -= existing.bytes
@@ -89,7 +125,32 @@ export class ByteLruCache<V> {
       this.entries.delete(oldestKey)
     }
 
-    this.entries.set(key, { value, bytes, createdAt: Date.now() })
+    this.entries.set(key, { value, bytes, createdAt: now })
     this.currentBytes += bytes
+    this.scheduleSweep(now)
+  }
+
+  private clearSweepTimer(): void {
+    if (this.sweepTimer) {
+      clearTimeout(this.sweepTimer)
+      this.sweepTimer = null
+    }
+  }
+
+  private scheduleSweep(now = Date.now()): void {
+    if (this.sweepTimer || this.entries.size === 0) return
+    let earliestExpiry = Infinity
+    for (const entry of this.entries.values()) {
+      const expiry = entry.createdAt + this.ttlMs
+      if (expiry < earliestExpiry) earliestExpiry = expiry
+    }
+    if (!Number.isFinite(earliestExpiry)) return
+    const delayMs = Math.max(50, earliestExpiry - now + 10)
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null
+      this.pruneExpired()
+      this.scheduleSweep()
+    }, delayMs)
+    this.sweepTimer.unref()
   }
 }

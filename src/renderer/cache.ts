@@ -73,6 +73,18 @@ export class RenderCache {
     return this.store.enabled
   }
 
+  get size(): number {
+    return this.store.size
+  }
+
+  get bytes(): number {
+    return this.store.bytes
+  }
+
+  clear(): void {
+    this.store.clear()
+  }
+
   key(namespace: string, payload: unknown): string {
     const hash = createHash('sha256')
     hash.update(namespace)
