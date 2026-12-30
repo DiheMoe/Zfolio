@@ -271,7 +271,7 @@ function requestWithPinnedIp(
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
           Host: url.host,
-          'User-Agent': 'Zfolio/0.3 (+https://github.com/DiheMoe/Zfolio)',
+          'User-Agent': 'Zfolio/0.4 (+https://github.com/DiheMoe/Zfolio)',
           'Accept-Encoding': 'identity',
           Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.5',
         },
