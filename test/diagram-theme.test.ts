@@ -210,6 +210,21 @@ describe('diagram rendering', () => {
         yAxis: { type: 'value', name: '请求量（万次）', nameLocation: 'middle', nameGap: 40 },
         series: [{ type: 'line', data: [10_000, 20_000] }],
       },
+      {
+        title: { text: '延迟' },
+        xAxis: {
+          type: 'category',
+          boundaryGap: false,
+          data: ['2026-01-01 12:00:00', '2026-01-02 12:00:00', '2026-01-03 12:00:00'],
+        },
+        yAxis: { type: 'value' },
+        series: [{ type: 'line', data: [1, 2, 3] }],
+      },
+      {
+        xAxis: { type: 'category', name: '统计月份（自然月）', data: ['1月', '2月'] },
+        yAxis: { type: 'value', name: '平均每日请求量（万次）' },
+        series: [{ type: 'line', data: [1, 2] }],
+      },
     ]
     for (const option of cases) {
       const margins = await withPage(chart(option), 'brief', chartMargins)

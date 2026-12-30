@@ -154,6 +154,8 @@ export async function hydrateDiagrams(
             })
 
             // ECharts 默认在四周固定留白 60px / 10%，坐标轴图会显得下方空一大截；未自定义时按内容收紧。
+            let autoGrid: { left: number; right: number; top: number; bottom: number } | null = null
+            let axisTextTop = 0
             const hasAxes = option.xAxis !== undefined || option.yAxis !== undefined
             if (hasAxes && option.grid === undefined) {
               const xAxis = [option.xAxis].flat()[0] as Record<string, unknown> | undefined
@@ -175,8 +177,7 @@ export async function hydrateDiagrams(
                 (xAxis?.type !== undefined && xAxis.type !== 'category') || xAxis?.boundaryGap === false
               const hasTopRow = option.title !== undefined || (legend !== undefined && !legendAtBottom)
               if (!sideComponents) {
-                option.grid = {
-                  containLabel: true,
+                autoGrid = {
                   left:
                     yAxis?.name && ['middle', 'center'].includes(String(yAxis.nameLocation))
                       ? 36
@@ -192,9 +193,35 @@ export async function hydrateDiagrams(
                         ? 40
                         : 8,
                 }
+                option.grid = { containLabel: true, ...autoGrid }
+                axisTextTop = autoGrid.top - (yAxis?.name ? 30 : 8)
               }
             }
             chart.setOption({ ...option, animation: false })
+
+            // containLabel 不计入首末标签和轴名称伸出绘图区的部分，其宽度又取决于内容与字体；实测超出画布时再补足边距。
+            if (autoGrid) {
+              const frame = container.getBoundingClientRect()
+              let overLeft = 0
+              let overRight = 0
+              for (const text of container.querySelectorAll('svg text')) {
+                const box = text.getBoundingClientRect()
+                const middle = (box.top + box.bottom) / 2 - frame.top
+                // 只看坐标轴区域，标题和图例的宽度与绘图区边距无关。
+                if (middle < axisTextTop || middle > frame.height - autoGrid.bottom) continue
+                overLeft = Math.max(overLeft, frame.left - box.left)
+                overRight = Math.max(overRight, box.right - frame.right)
+              }
+              if (overLeft > 0 || overRight > 0) {
+                const maxExtra = frame.width / 4
+                chart.setOption({
+                  grid: {
+                    left: autoGrid.left + (overLeft > 0 ? Math.min(maxExtra, Math.ceil(overLeft) + 4) : 0),
+                    right: autoGrid.right + (overRight > 0 ? Math.min(maxExtra, Math.ceil(overRight) + 4) : 0),
+                  },
+                })
+              }
+            }
 
             const hasGraphics = Boolean(
               container.querySelector(
