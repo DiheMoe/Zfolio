@@ -212,7 +212,8 @@ export class MarkdownPipeline {
         : self.renderToken(tokens, idx, options)
     }
 
-    md.use(katex, { mhchem: true, mathFence: true })
+    // strict 默认为 warn，会对公式里的每个中文字符输出一次 console.warn；排版结果与 ignore 相同。
+    md.use(katex, { mhchem: true, mathFence: true, strict: 'ignore' })
     md.use(latexBracketMathPlugin)
     md.use(cjkStrongPlugin)
     md.use(insPlugin)
